@@ -1,8 +1,8 @@
 // Diagramme als SVG-Text. Farben kommen als feste Werte, damit Bildschirm und PDF dieselben Funktionen nutzen.
 import { MONTHS, sunLocal } from './engine.js';
 import { RAMP } from './scene.js';
-export const LIGHT = { ink: '#191f26', sec: '#5c6672', grid: '#e6e9ed', base: '#bcc4cc', surface: '#ffffff', wash: '#eef1f4', cat: ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17'], solid: '#aab3bc', tree: '#9cc39a', sun: '#d98e00', avg: '#6a4ce2' };
-export const DARK = { ink: '#eef2f5', sec: '#9fabb6', grid: '#2b353f', base: '#4a5763', surface: '#1a222b', wash: '#232d37', cat: ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23'], solid: '#55616d', tree: '#3f6a48', sun: '#ffc23d', avg: '#9887ef' };
+export const LIGHT = { ink: '#191f26', sec: '#5c6672', grid: '#e6e9ed', base: '#bcc4cc', surface: '#ffffff', wash: '#eef1f4', cat: ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17'], solid: '#aab3bc', tree: '#9cc39a', sun: '#d98e00', avg: '#6a4ce2', akku: '#009488', feed: '#5b6ee1' };
+export const DARK = { ink: '#eef2f5', sec: '#9fabb6', grid: '#2b353f', base: '#4a5763', surface: '#1a222b', wash: '#232d37', cat: ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23'], solid: '#55616d', tree: '#3f6a48', sun: '#ffc23d', avg: '#9887ef', direct: '#d28e05', akku: '#17a398', feed: '#7383f0' };
 const nf = (v, d = 0) => v.toLocaleString('de-DE', { minimumFractionDigits: d, maximumFractionDigits: d });
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const nice = m => { if (m <= 0) return 1; const p = 10 ** Math.floor(Math.log10(m / 4)), q = m / 4 / p; return (q <= 1 ? 1 : q <= 2 ? 2 : q <= 2.5 ? 2.5 : q <= 5 ? 5 : 10) * p; };
@@ -71,4 +71,38 @@ export function tilt(T, w, h, scan, cur, color) {
   let s = yAxis(T, L, w - R, y, M, st, 'kWh', 0);
   scan.forEach((q, i) => { const x = L + bw * i + (bw - cw) / 2, on = q === near; s += `<path d="${cap(x, y(q.kwh), cw, y(0) - y(q.kwh), 4)}" fill="${on ? color : T.solid}"/>`; if (q === best || on) s += txt(x + cw / 2, y(q.kwh) - 6, nf(q.kwh), T.ink, 'middle', 'font-weight="600"'); if (bw > 26 || i % 2 === 0) s += txt(x + cw / 2, h - 8, q.tilt + '°', on ? T.ink : T.sec, 'middle', on ? 'font-weight="600"' : ''); tips.push({ title: `${q.tilt}°${q.par ? ' (wie Dach)' : ''}`, rows: [[null, nf(q.kwh) + ' kWh', 'pro Jahr'], [null, q.count, 'Module'], [null, nf(q.spec) + ' kWh/kWp', 'je Modulleistung']] }); s += `<rect data-i="${i}" tabindex="0" x="${L + bw * i}" y="${top}" width="${bw}" height="${h - top}" fill="transparent"/>`; });
   return { svg: wrap(w, h, s, 'Jahresertrag nach Aufstellwinkel'), tips };
+}
+
+// Woher der Strom im Haus kommt: gestapelte Säulen je Stunde, dazu der Solarertrag als Linie, solange er die Säulen nicht platt drückt. d = Monatsmittel je Stunde in kW
+export function flow(T, w, h, d, month) {
+  const L = 44, R = 10, B = 26, top = 22, ser = [['direct', T.direct || T.sun, 'direkt vom Dach'], ['bat', T.akku, 'aus dem Speicher'], ['grid', T.solid, 'aus dem Netz']], tot = d.pv.map((_, k) => d.direct[k] + d.bat[k] + d.grid[k]), top1 = Math.max(...tot, 0.1), pvMax = Math.max(...d.pv), mit = pvMax <= 2 * top1, mx = mit ? Math.max(top1, pvMax) : top1, st = nice(mx), M = Math.ceil(mx / st) * st, y = v => top + (h - top - B) * (1 - v / M), bw = (w - L - R) / 24, cw = Math.min(20, bw * 0.68), tips = [];
+  let s = yAxis(T, L, w - R, y, M, st, 'kW', st < 0.1 ? 2 : st < 1 || st % 1 ? 1 : 0);
+  for (let k = 0; k < 24; k++) {
+    const x = L + bw * k + (bw - cw) / 2, on = ser.filter(([n]) => d[n][k] > M * 0.002); let a = 0;
+    on.forEach(([n, c], i) => { const v = d[n][k], y1 = y(a + v), hh = y(a) - y1 - (i ? 1.5 : 0); a += v; if (hh > 0.4) s += i === on.length - 1 ? `<path d="${cap(x, y1, cw, hh, 3)}" fill="${c}"/>` : `<rect x="${x}" y="${y1}" width="${cw}" height="${hh}" fill="${c}"/>`; });
+    if (k % 4 === 0) s += txt(L + bw * (k + 0.5), h - 8, w < 420 ? k : k + ' Uhr', T.sec);
+  }
+  const line = d.pv.map((v, k) => `${k ? 'L' : 'M'}${(L + bw * (k + 0.5)).toFixed(1)} ${y(v).toFixed(1)}`).join('');
+  if (mit) s += `<path d="${line}" fill="none" stroke="${T.surface}" stroke-width="5" stroke-linejoin="round"/><path d="${line}" fill="none" stroke="${T.ink}" stroke-width="2" stroke-linejoin="round"/>`;
+  for (let k = 0; k < 24; k++) { tips.push({ title: `${k} bis ${k + 1} Uhr`, rows: [[T.ink, nf(d.pv[k], 2) + ' kW', 'Solarertrag'], ...ser.map(([n, c, t]) => [c, nf(d[n][k], 2) + ' kW', t]), [T.akku, nf(d.charge[k], 2) + ' kW', 'in den Speicher'], [T.feed, nf(d.feed[k], 2) + ' kW', 'ins Netz']] }); s += `<rect data-i="${k}" x="${L + bw * k}" y="${top}" width="${bw}" height="${h - top}" fill="transparent"/>`; }
+  return { svg: wrap(w, h, s, `Stromverbrauch und Solarertrag im Tagesverlauf, ${MONTHS[month]}`), tips, line: mit };
+}
+
+// Selbst genutzter Solarstrom je Speichergröße
+export function sizes(T, w, h, list, cur) {
+  const L = 52, R = 8, B = 42, top = 22, mx = Math.max(...list.map(q => q.own), 1), st = nice(mx), M = Math.ceil(mx / st) * st, y = v => top + (h - top - B) * (1 - v / M), bw = (w - L - R) / list.length, cw = Math.min(28, bw * 0.62), tips = [];
+  let s = yAxis(T, L, w - R, y, M, st, 'kWh', 0);
+  list.forEach((q, i) => { const x = L + bw * i + (bw - cw) / 2, on = q.cap === cur; s += `<path d="${cap(x, y(q.own), cw, y(0) - y(q.own), 4)}" fill="${on ? T.akku : T.solid}"/>`; if (on || !i || i === list.length - 1) s += txt(x + cw / 2, y(q.own) - 6, nf(q.own), T.ink, 'middle', 'font-weight="600"'); s += txt(x + cw / 2, h - 24, nf(q.cap, q.cap % 1 ? 1 : 0), on ? T.ink : T.sec, 'middle', on ? 'font-weight="600"' : ''); tips.push({ title: q.cap ? `Speicher mit ${nf(q.cap, q.cap % 1 ? 1 : 0)} kWh` : 'ohne Speicher', rows: [[null, nf(q.own) + ' kWh', 'selbst genutzt'], [null, nf(q.autark * 100) + ' %', 'vom Verbrauch gedeckt'], [null, nf(q.money) + ' €', 'Ersparnis im Jahr']] }); s += `<rect data-i="${i}" tabindex="0" x="${L + bw * i}" y="${top}" width="${bw}" height="${h - top}" fill="transparent"/>`; });
+  s += txt((L + w - R) / 2, h - 6, 'Speichergröße in kWh', T.sec);
+  return { svg: wrap(w, h, s, 'Selbst genutzter Solarstrom je Speichergröße'), tips };
+}
+
+// Mittlerer Ladestand am Ende jeder Stunde
+export function soc(T, w, h, d, max, month) {
+  const L = 44, R = 10, B = 26, top = 22, st = nice(max), M = Math.ceil(max / st) * st, y = v => top + (h - top - B) * (1 - v / M), bw = (w - L - R) / 24, x = k => L + bw * k, v = [d.soc[23], ...d.soc], tips = [];
+  let s = yAxis(T, L, w - R, y, M, st, 'kWh', st % 1 ? 1 : 0); const line = v.map((q, k) => `${k ? 'L' : 'M'}${x(k).toFixed(1)} ${y(q).toFixed(1)}`).join('');
+  s += `<path d="${line}V${y(0)}H${L}Z" fill="${T.akku}" fill-opacity=".14"/><path d="${line}" fill="none" stroke="${T.akku}" stroke-width="2.5" stroke-linejoin="round"/>`;
+  s += `<line x1="${L}" x2="${w - R}" y1="${y(max)}" y2="${y(max)}" stroke="${T.sec}" stroke-width="1" stroke-dasharray="4 4"/>` + txt(w - R, y(max) - 6, 'voll', T.sec, 'end');
+  for (let k = 0; k < 24; k++) { if (k % 4 === 0) s += txt(x(k), h - 8, w < 420 ? k : k + ' Uhr', T.sec, k ? 'middle' : 'start'); tips.push({ title: `${k + 1} Uhr`, rows: [[T.akku, nf(d.soc[k], 2) + ' kWh', 'Ladestand'], [null, nf(d.soc[k] / max * 100) + ' %', 'gefüllt'], [null, nf(d.charge[k], 2) + ' kWh', 'geladen'], [null, nf(d.bat[k], 2) + ' kWh', 'entnommen']] }); s += `<rect data-i="${k}" x="${x(k)}" y="${top}" width="${bw}" height="${h - top}" fill="transparent"/>`; }
+  return { svg: wrap(w, h, s, `Ladestand des Speichers im Tagesverlauf, ${MONTHS[month]}`), tips };
 }

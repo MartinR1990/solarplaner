@@ -109,11 +109,11 @@ export class Scene {
   }
 
   // Module zeichnen. sims: je Dachfläche Ergebnis des Rechenkerns, on: aktiv?
-  modules(sims, on, sel, tau) {
-    const s = this.cur; for (const c of s.mods.children) { c.geometry.dispose(); } s.mods.clear(); s.pick = [];
+  modules(sims, on, sel, tau, picked) {
+    const s = this.cur; s.mods.traverse(c => c.geometry?.dispose()); s.mods.clear(); s.pick = [];
     s.roofs.forEach((r, i) => { r.out.visible = i === sel; });
     const list = []; sims.forEach((q, i) => { if (on[i]) q.mods.forEach((m, k) => list.push({ m, i, k, t: tau ? tau[i][k] : 1 })); });
-    const live = list.filter(o => !o.m.off), ghost = list.filter(o => o.m.off);
+    const live = list.filter(o => !o.m.off), ghost = list.filter(o => o.m.off && !o.m.hide && o.i === sel);   // freie Plätze nur auf der gewählten Fläche
     const box = () => new THREE.BoxGeometry(1, 0.035, 1), M = new THREE.Matrix4(), col = new THREE.Color();
     const place = (mesh, arr) => arr.forEach(({ m }, k) => {
       const X = P(...m.u), Y = P(...m.n), Z = X.clone().cross(Y); M.makeBasis(X, Y, Z); M.scale(new THREE.Vector3(m.hw * 2, 1, m.hh * 2)); M.setPosition(P(...m.c)); mesh.setMatrixAt(k, M);
@@ -123,14 +123,21 @@ export class Scene {
       const im = new THREE.InstancedMesh(box(), [side, side, top, side, side, side], live.length); place(im, live); im.castShadow = true; im.receiveShadow = true;
       live.forEach((o, k) => { col.set(foto ? 0xffffff : this.mode === 'ertrag' ? ramp((o.m.y - 350) / 600) : ramp(o.t)); im.setColorAt(k, col); }); s.mods.add(im); s.pick.push([im, live]);
     }
-    if (ghost.length) { const im = new THREE.InstancedMesh(box(), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: ghost.length > live.length ? 0.24 : 0.28, depthWrite: false }), ghost.length); place(im, ghost); s.mods.add(im); s.pick.push([im, ghost]); }
+    // Freie Plätze nur als feine Umrisse, damit sie nicht wie Module aussehen. Die unsichtbare Fläche dient zum Anklicken
+    if (ghost.length) {
+      const im = new THREE.InstancedMesh(box(), new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }), ghost.length); place(im, ghost); s.mods.add(im); s.pick.push([im, ghost]);
+      const p = []; for (const { m } of ghost) { const k = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => P(...m.c.map((c, i) => c + a * 0.94 * m.hw * m.u[i] + b * 0.94 * m.hh * m.v[i] + 0.03 * m.n[i]))); k.forEach((q, i) => p.push(q, k[(i + 1) % 4])); }
+      s.mods.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(p), new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.6 })));
+    }
+    // Rahmen: gewähltes Modul gelb, Modul ohne Platz rot
+    for (const [arr, c] of [[live.filter(o => o.m.eng), 0xe5352b], [live.filter(o => picked && o.i === picked.i && o.m.id === picked.id), 0xffb81c]]) if (arr.length) { const im = new THREE.InstancedMesh(box(), new THREE.MeshBasicMaterial({ color: c }), arr.length); place(im, arr.map(o => ({ m: { ...o.m, hw: o.m.hw + 0.07, hh: o.m.hh + 0.07, c: o.m.c.map((v, i) => v - 0.012 * o.m.n[i]) } }))); s.mods.add(im); }
     this.dirty = true;
   }
 
   pick(e) {
     const s = this.cur; if (!s) return; const b = this.canvas.getBoundingClientRect(), rc = new THREE.Raycaster(); rc.setFromCamera(new THREE.Vector2((e.clientX - b.left) / b.width * 2 - 1, 1 - (e.clientY - b.top) / b.height * 2), this.cam);
     const hit = rc.intersectObjects([...s.roofs.map(r => r.mesh), ...(s.pick || []).map(p => p[0])], false)[0]; if (!hit) return;
-    const p = (s.pick || []).find(q => q[0] === hit.object); if (p) { const o = p[1][hit.instanceId]; this.cb.onModule(o.i, o.m.id); } else this.cb.onRoof(hit.object.userData.roof);
+    const p = (s.pick || []).find(q => q[0] === hit.object); if (p) { const o = p[1][hit.instanceId]; this.cb.onModule(o.i, o.m.id, !o.m.off); } else this.cb.onRoof(hit.object.userData.roof);
   }
 
   view(v, now, keep) {

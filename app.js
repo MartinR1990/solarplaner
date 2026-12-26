@@ -2,11 +2,12 @@ import { BALKON, DEFAULTS, MONTHS, MDAYS, gunzip, parseHouse, sunLocal, pickBest
 import { Scene } from './scene.js';
 import * as C from './charts.js';
 import * as T from './tresor.js';
+import { MUSTER } from './speicher.js';
 
 const $ = id => document.getElementById(id), nf = (v, d = 0) => v.toLocaleString('de-DE', { minimumFractionDigits: d, maximumFractionDigits: d });
 const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const k in props) { if (k === 'class') e.className = props[k]; else if (k.startsWith('on')) e.addEventListener(k.slice(2), props[k]); else if (k in e && k !== 'list') e[k] = props[k]; else e.setAttribute(k, props[k]); } e.append(...kids.filter(k => k != null)); return e; };
 const LS = 'solarplaner.v1', H = {}, res = {}, maps = {};
-let S = { id: null, month: 5, hour: 13.5, sel: {}, cfg: {}, art: 'dach', wp: 450, loss: 14, trees: true, thermal: true, theme: null }, scene, tab = {}, scanRes = null, wk, seq = 0; const calls = new Map();
+let S = { id: null, month: 5, hour: 13.5, sel: {}, cfg: {}, art: 'dach', use: {}, bat: {}, price: 37, feed: 7, limit: 50, goal: 'geld', wander: false, wp: 450, loss: 14, trees: true, thermal: true, theme: null }, scene, tab = {}, scanRes = null, wk, seq = 0; const calls = new Map();
 try { S = { ...S, ...JSON.parse(localStorage.getItem(LS) || '{}') }; } catch { /* erster Start */ }
 for (const id in S.off || {}) S.off[id].forEach((o, i) => { if (o.length && S.cfg[id]?.[i]) S.cfg[id][i].off = o; }); delete S.off;   // Abwahl aus der ersten Fassung
 const keep = () => { try { localStorage.setItem(LS, JSON.stringify(S)); } catch { /* privater Modus */ } };
@@ -17,6 +18,9 @@ const balkon = () => S.art === 'balkon', ck = (id = S.id) => balkon() ? id + '#b
 const house = () => H[S.id], cfgs = () => S.cfg[ck()], sel = () => S.sel[ck()] ?? 0, theme = () => document.documentElement.dataset.theme === 'dark' ? C.DARK : C.LIGHT;
 const clock = h => { const m = Math.round(h * 60); return `${String(m / 60 | 0).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
 const compassName = a => ['Nord', 'Nordost', 'Ost', 'Südost', 'Süd', 'Südwest', 'West', 'Nordwest'][Math.round(a / 45) % 8];
+// Verbrauch je Haus, Speicher je Haus und Art der Anlage
+const useOf = id => S.use[id] ||= { kwh: 4000, muster: 'std' }, batOf = id => S.bat[ck(id)] ||= { on: false, kwh: balkon() ? 2 : 8 };
+const useArg = id => ({ ...useOf(id), cap: batOf(id).on ? batOf(id).kwh : 0, plan: batOf(id).on && !!batOf(id).plan, price: S.price / 100, feed: balkon() ? 0 : S.feed / 100, limit: S.limit / 100 });
 const flat = r => r.type !== 'haupt', mods = n => n === 1 ? '1 Modul' : nf(n) + ' Module';
 const size = kwp => balkon() ? nf(kwp * 1000) + ' Wp' : nf(kwp, 1) + ' kWp', power = kw => balkon() ? nf(kw * 1000) + ' W' : nf(kw, 1) + ' kW';
 const toast = (t, ms = 3500) => { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(toast.t); if (ms) toast.t = setTimeout(() => { $('toast').hidden = true; }, ms); };
@@ -56,26 +60,26 @@ async function start(key) {
     await loadHouse(S.id);
   } catch (e) { console.error(e); $('lockBtn').disabled = false; return lockMsg('Laden fehlgeschlagen: ' + e.message, true); }
   $('lock').hidden = true; $('app').hidden = false;
-  scene = new Scene($('gl'), { onRoof: i => pickRoof(i), onModule: toggleModule, onCamera: drawCompass });
+  scene = new Scene($('gl'), { onRoof: i => pickRoof(i), onModule: clickModule, onCamera: drawCompass });
   buildStatic(); await switchHouse(S.id);
   for (const h of houses) await loadHouse(h.id).catch(e => console.error(e)); others();
 }
 // Die nicht gezeigten Häuser nachrechnen, wenn sich Annahmen oder Art der Anlage geändert haben
-const stamp = id => JSON.stringify([S.cfg[ck(id)], opt()]);
+const stamp = id => JSON.stringify([S.cfg[ck(id)], opt(), useArg(id)]);
 let oth = 0;
-async function others() { const n = ++oth; for (const { id } of houses) { if (!H[id] || id === S.id || res[ck(id)]?.stamp === stamp(id)) continue; const k = ck(id), st = stamp(id), r = await rpc('sim', simArg(id)); r.stamp = st; res[k] = r; if (n !== oth) return; drawCompare(); } }
+async function others() { const n = ++oth; for (const { id } of houses) { if (!H[id] || id === S.id || res[ck(id)]?.stamp === stamp(id)) continue; const k = ck(id), st = stamp(id), arg = simArg(id), r = await rpc('sim', arg); r.stamp = st; r.use = arg.use; res[k] = r; if (n !== oth) return; drawCompare(); } }
 // Himmelsrichtungen, die parallel zu den Dachkanten liegen (zwischen Ost und West)
 function axes(r) { const o = []; r.poly.forEach(([x, y], k) => { const [X, Y] = r.poly[(k + 1) % r.poly.length]; if (Math.hypot(X - x, Y - y) < 2.5) return; for (const s of [90, -90]) { const a = Math.round((Math.atan2(X - x, Y - y) / RAD + s + 720) % 360 / 5) * 5; if (a >= 90 && a <= 270 && !o.includes(a)) o.push(a); } }); return o; }
 const defaults = r => ({ tilt: r.type === 'flach' ? 15 : r.tilt, az: r.type === 'flach' ? axes(r).reduce((a, b) => Math.abs(b - 180) < Math.abs(a - 180) ? b : a, 90) : flat(r) ? Math.round(r.az) : r.az, ew: false, gap: 1.6, orient: 'auto', on: r.type === 'flach' || (r.type === 'haupt' && !!r.on && r.az > 90 && r.az < 270) });
 // Balkonkraftwerk: zwei Module auf einer Fläche, am liebsten auf einem Flachdach, sonst auf der sonnigsten Dachseite
 function balkonDefaults(h) { const f = h.roofs.findIndex(r => r.type === 'flach'), k = f >= 0 ? f : h.roofs.reduce((b, r, i) => r.type === 'haupt' && Math.abs(r.az - 180) < Math.abs(h.roofs[b].az - 180) ? i : b, 0); return h.roofs.map((r, i) => ({ ...defaults(r), n: BALKON.n, on: i === k, ...(flat(r) ? { tilt: 30, az: 180 } : {}) })); }
-const simArg = id => ({ id, cfgs: S.cfg[ck(id)], opt: opt(), month: S.month, hour: S.hour });
+const simArg = id => ({ id, cfgs: S.cfg[ck(id)], opt: opt(), use: useArg(id), month: S.month, hour: S.hour });
 
 // ---------- Rechnen: immer nur der neueste Stand ----------
 let busy = false, again = false, slow;
 async function compute() {
-  keep(); if (busy) { again = true; return; } busy = true; const k = ck(), st = stamp(S.id);
-  try { const r = await rpc('sim', simArg(S.id)); r.stamp = st; res[k] = r; if (k === ck()) { drawModules(); drawSide(); drawNow(r.live); drawEval(); } } finally { busy = false; }
+  keep(); if (busy) { again = true; return; } busy = true; const k = ck(), st = stamp(S.id), arg = simArg(S.id);   // r.use: womit gerechnet wurde, die Regler können schon weiter sein
+  try { const r = await rpc('sim', arg); r.stamp = st; r.use = arg.use; res[k] = r; if (k === ck()) { drawModules(); drawSide(); drawNow(r.live); drawEval(); } } finally { busy = false; }
   if (again) { again = false; compute(); return; }
   clearTimeout(slow); slow = setTimeout(analyse, 220);
 }
@@ -91,14 +95,14 @@ let scanN = 0;
 async function analyse() {
   const id = S.id, i = sel(), n = ++scanN; for (const c of ['heat', 'tilt', 'sky']) $('plot-' + c)?.classList.add('busy');
   const m = await mapOf(id, i); if (n !== scanN) return; drawMap(m);
-  const s = await rpc('scan', { id, roof: i, cfg: cfgs()[i], opt: opt(), leise: true }); if (n !== scanN || !s) return; scanRes = s; drawTilt();
+  const s = await rpc('scan', { id, roof: i, cfg: cfgs()[i], opt: opt(), use: useArg(id), leise: true }); if (n !== scanN || !s) return; scanRes = s; drawTilt();
   for (let k = 0; k < H[id].roofs.length; k++) { await mapOf(id, k); if (n !== scanN) return; } drawRoofTable(); others();
 }
 
 // ---------- Bedienung ----------
 function buildStatic() {
   $('houses').replaceChildren(...houses.map(h => el('button', { onclick: () => switchHouse(h.id), 'data-h': h.id }, h.title)));
-  $('art').onclick = e => { const a = e.target.dataset.a; if (!a || a === S.art) return; S.art = a; scanN++; clearTimeout(slow); editKey = ''; scanRes = null; drawArt(); if (res[ck()]) { drawModules(); drawSide(); } redrawAnalysis(); compute(); }; drawArt();
+  $('art').onclick = e => { const a = e.target.dataset.a; if (!a || a === S.art) return; S.art = a; scanN++; clearTimeout(slow); editKey = ''; msel = null; scanRes = null; drawArt(); drawAkku(); if (res[ck()]) { drawModules(); drawSide(); } redrawAnalysis(); compute(); }; drawArt();
   $('mticks').replaceChildren(...MONTHS.map(m => el('span', {}, m[0])));
   $('hour').value = S.hour; $('month').value = S.month;
   $('hour').oninput = e => { stop(); S.hour = +e.target.value; time(); }; $('month').oninput = e => { S.month = +e.target.value; time(); drawEval(); };
@@ -110,20 +114,21 @@ function buildStatic() {
   $('pdf').onclick = pdf;
   const sl = (id, label, min, max, step, get, set, unit) => { const o = el('output', {}, get() + unit); return el('div', { class: 'ctl' }, el('div', { class: 'top' }, el('label', { htmlFor: id }, label), o), el('input', { id, type: 'range', min, max, step, value: get(), oninput: e => { set(+e.target.value); o.textContent = e.target.value + unit; compute(); } })); };
   const sw = (label, get, set) => el('div', { class: 'line' }, el('span', {}, label), el('label', { class: 'sw' }, el('input', { type: 'checkbox', checked: get(), 'aria-label': label, onchange: e => { set(e.target.checked); time(); compute(); } }), el('i')));
-  $('assumeBody').replaceChildren(sl('wp', 'Modulleistung', 380, 500, 5, () => S.wp, v => { S.wp = v; }, ' Wp'), sl('loss', 'Systemverluste', 5, 25, 1, () => S.loss, v => { S.loss = v; }, ' %'), sw('Bäume berücksichtigen', () => S.trees, v => { S.trees = v; }), sw('Solarthermie bleibt auf dem Dach', () => S.thermal, v => { S.thermal = v; for (const k in S.cfg) S.cfg[k].forEach(clearPick); }), el('p', { class: 'hint' }, 'Modulmaß 1,76 × 1,13 m, Randabstand 25 cm. Die Systemverluste umfassen Wechselrichter, Kabel, Schmutz und Alterung.'));
+  $('assumeBody').replaceChildren(sl('wp', 'Modulleistung', 380, 500, 5, () => S.wp, v => { S.wp = v; }, ' Wp'), sl('loss', 'Systemverluste', 5, 25, 1, () => S.loss, v => { S.loss = v; }, ' %'), sw('Bäume berücksichtigen', () => S.trees, v => { S.trees = v; }), sl('price', 'Strompreis', 20, 50, 0.5, () => S.price, v => { S.price = v; }, ' ct/kWh'), sl('feed', 'Einspeisevergütung (Dachanlage)', 0, 13, 0.1, () => S.feed, v => { S.feed = v; }, ' ct/kWh'), sl('limit', 'Einspeisung höchstens', 50, 100, 5, () => S.limit, v => { S.limit = v; }, ' % der kWp'), el('p', { class: 'hint' }, 'Vorbelegt sind der Durchschnittspreis 2026 (BDEW) und die Sätze, die für neue Anlagen ab 2027 vorgesehen sind: 7 ct und höchstens 50 % der Leistung ins Netz. Trag deine Werte ein.'), sw('Solarthermie bleibt auf dem Dach', () => S.thermal, v => { S.thermal = v; for (const k in S.cfg) S.cfg[k].forEach(c => { clearPick(c); delete c.turn; }); }), el('p', { class: 'hint' }, 'Modulmaß 1,76 × 1,13 m, Randabstand 25 cm. Die Systemverluste umfassen Wechselrichter, Kabel, Schmutz und Alterung.'));
   const card = (id, title, table = true) => el('article', { class: 'card', id: 'card-' + id }, el('header', {}, el('div', {}, el('h3', {}, title), el('p', { id: 'cap-' + id })), table ? el('div', { class: 'seg small' }, ...['Grafik', 'Tabelle'].map((t, i) => el('button', { 'aria-pressed': !i, onclick: e => { tab[id] = i; [...e.target.parentElement.children].forEach((b, k) => b.setAttribute('aria-pressed', k === i)); $('plot-' + id).hidden = !!i; $('tab-' + id).hidden = !i; } }, t))) : null), el('div', { id: 'plot-' + id, class: 'plot' }), el('div', { id: 'tab-' + id, class: 'tw', hidden: true }));
-  $('cards').replaceChildren(card('month', 'Ertrag pro Monat'), card('day', 'Tagesverlauf'), card('heat', 'Welche Ausrichtung ist optimal?', false), card('tilt', 'Ertrag nach Aufstellwinkel'), card('sky', 'Sonnenbahn und Hindernisse', false), card('cmp', 'Alle Häuser', false), card('roofs', 'Dachflächen im Vergleich', false));
+  $('cards').replaceChildren(card('month', 'Ertrag pro Monat'), card('day', 'Tagesverlauf'), card('heat', 'Welche Ausrichtung ist optimal?', false), card('tilt', 'Ertrag nach Aufstellwinkel'), card('sky', 'Sonnenbahn und Hindernisse', false), card('cmp', 'Alle Häuser', false), el('h2', {}, 'Verbrauch und Speicher'), el('div', { class: 'kpis', id: 'kpis2' }), card('flow', 'Woher kommt der Strom?'), card('soc', 'Wie voll ist der Speicher?'), card('bil', 'Wohin geht der Solarstrom?'), card('size', 'Welche Speichergröße passt?'), card('tips', 'Was bringt die Optimierung?', false), card('roofs', 'Dachflächen im Vergleich', false));
+  buildAkku();
   $('foot').replaceChildren(...SOURCES.map(t => el('p', {}, t)));
   let rt, lw = innerWidth; addEventListener('resize', () => { if (innerWidth === lw) return; lw = innerWidth; clearTimeout(rt); rt = setTimeout(() => { drawEval(); redrawAnalysis(); }, 150); });
   document.addEventListener('pointermove', tip); document.addEventListener('focusin', tip); document.addEventListener('focusout', () => { $('tip').hidden = true; });
 }
-export const SOURCES = ['Gebäude und Gelände: Laserscan, 3D-Gebäudemodell, Oberflächenmodell 2026 und Luftbild vom 29.04.2026, Geobasis NRW (dl-de/zero-2-0). Einstrahlung: EUMETSAT CM SAF SARAH-3 über Open-Meteo, geeicht auf den Deutschen Wetterdienst, Mittel 2016–2025. Temperatur und Wind: ERA5, Copernicus.', 'Die Werte sind eine Planungshilfe. Einzelne Jahre weichen um etwa ± 10 % ab. Nicht geprüft sind Statik, Dachzustand, Brandschutzabstände und Verschaltung: Teilschatten kann bei Reihenschaltung ohne Optimierer mehr kosten als hier berechnet.'];
+export const SOURCES = ['Gebäude und Gelände: Laserscan, 3D-Gebäudemodell, Oberflächenmodell 2026 und Luftbild vom 29.04.2026, Geobasis NRW (dl-de/zero-2-0). Einstrahlung: EUMETSAT CM SAF SARAH-3 über Open-Meteo, geeicht auf den Deutschen Wetterdienst, Mittel 2016–2025. Temperatur und Wind: ERA5, Copernicus.', 'Die Werte sind eine Planungshilfe. Einzelne Jahre weichen um etwa ± 10 % ab. Nicht geprüft sind Statik, Dachzustand, Brandschutzabstände und Verschaltung: Teilschatten kann bei Reihenschaltung ohne Optimierer mehr kosten als hier berechnet.', 'Verbrauch: Standardlastprofil Haushalt (BDEW H0), Speicher mit rund 90 % Wirkungsgrad, vorausschauendes Laden mit perfekter Wettervorhersage. Gerechnet wird in Stundenschritten. Kurze Verbrauchsspitzen fallen dabei weg, der echte Eigenverbrauch liegt deshalb meist etwas niedriger.'];
 
 let want;
 async function switchHouse(id) {
   want = id; for (const b of $('houses').children) b.setAttribute('aria-pressed', b.dataset.h === id);
   if (!H[id] || !scene.scenes[id]) { $('view').classList.add('busy'); try { await loadHouse(id); if (!scene.scenes[id]) await scene.load(H[id], C.LIGHT.cat); } catch (e) { console.error(e); toast('Das Haus konnte nicht geladen werden. Bitte noch einmal versuchen.', 6000); want = S.id; for (const b of $('houses').children) b.setAttribute('aria-pressed', b.dataset.h === S.id); return; } finally { $('view').classList.remove('busy'); } if (want !== id) return; }
-  S.id = id; scanN++; clearTimeout(slow); scanRes = null; curMap = null; document.title = 'Solarplaner – ' + H[id].title;
+  S.id = id; msel = null; drawAkku(); scanN++; clearTimeout(slow); scanRes = null; curMap = null; document.title = 'Solarplaner – ' + H[id].title;
   scene.show(id); time(); await compute();
 }
 function time() {
@@ -141,24 +146,88 @@ function stop() { if (!playing) return; cancelAnimationFrame(playing); playing =
 
 // Anzahl: ohne Vorgabe voll belegt, mit Vorgabe sucht der Rechenkern die besten Plätze, ein Klick in 3D legt die Plätze von Hand fest
 function clearPick(c) { delete c.pick; delete c.off; }
-const cap = i => res[ck()].roofs[i].cap, countOf = i => { const c = cfgs()[i], s = res[ck()].roofs[i]; return c.pick ? c.pick.length : c.off ? s.count : Math.min(c.n ?? s.cap, s.cap); };
-function setCount(i, v) { const c = cfgs()[i]; v = Math.max(0, Math.min(cap(i), v)); clearPick(c); c.n = v >= cap(i) && !balkon() ? null : v; compute(); }
-function pickRoof(i) { S.sel[ck()] = i; keep(); drawSide(); drawModules(); redrawAnalysis(); clearTimeout(slow); slow = setTimeout(analyse, 60); }
-function toggleModule(i, m) { const c = cfgs()[i], p = c.pick || res[ck()].roofs[i].mods.filter(q => !q.off).map(q => q.id), k = p.indexOf(m); clearPick(c); c.pick = k < 0 ? [...p, m] : p.filter(q => q !== m); c.n = c.pick.length; if (c.n === cap(i) && !balkon()) { delete c.pick; c.n = null; } S.sel[ck()] = i; compute(); }
-const setCfg = (i, p) => { Object.assign(cfgs()[i], p); clearPick(cfgs()[i]); compute(); };
+// Eine ausgeschaltete Fläche zählt überall als 0 Module: im Regler, in der Liste und in der Summe
+const cap = i => res[ck()].roofs[i].cap, countOf = i => { const c = cfgs()[i], s = res[ck()].roofs[i]; return !c.on ? 0 : c.pick ? c.pick.length : c.off ? s.count : Math.min(c.n ?? s.cap, s.cap); };
+// Kurz nach einem Wechsel zeigt die Seitenleiste noch die vorige Planung. Bis sie neu gezeichnet ist, zählt keine Eingabe
+let drawn = ''; const stale = () => drawn !== ck();
+function setOn(i, on) { if (stale()) return; const c = cfgs()[i]; c.on = on; if (on && (c.n === 0 || c.pick && !c.pick.length)) { clearPick(c); c.n = balkon() ? BALKON.n : null; } S.sel[ck()] = i; msel = null; compute(); }
+function setCount(i, v) { if (stale()) return; const c = cfgs()[i]; v = Math.max(0, Math.min(cap(i), v)); clearPick(c); if (!v) return setOn(i, false); c.on = true; c.n = v >= cap(i) && !balkon() ? null : v; msel = null; compute(); }
+function pickRoof(i) { if (stale()) return; S.sel[ck()] = i; msel = null; drawMod(); keep(); drawSide(); drawModules(); redrawAnalysis(); clearTimeout(slow); slow = setTimeout(analyse, 60); }
+const chosen = i => { const c = cfgs()[i]; return c.pick || res[ck()].roofs[i].mods.filter(q => !q.off).map(q => q.id); };
+function setPick(i, p) { const c = cfgs()[i]; clearPick(c); if (!p.length) return setOn(i, false); c.pick = p; c.n = p.length; if (c.n === cap(i) && !balkon()) { delete c.pick; c.n = null; } S.sel[ck()] = i; compute(); }
+// Klick in 3D: freier Platz bekommt ein Modul. Auf flachen Flächen öffnet ein Modul seine Einstellungen, auf dem Schrägdach verschwindet es
+function clickModule(i, m, da) { if (stale()) return; if (!da) return setPick(i, [...chosen(i), m]); if (!flat(house().roofs[i])) return setPick(i, chosen(i).filter(q => q !== m)); selectMod(i, m); }
+const setCfg = (i, p) => { if (stale()) return; const c = cfgs()[i], t = c.turn && Object.keys(c.turn).length; Object.assign(c, p); clearPick(c); delete c.turn; msel = null; if (t) toast('Die einzeln gedrehten Module stehen wieder wie die anderen.', 3500); compute(); };
+
+// ---------- Einzelnes Modul drehen ----------
+let msel = null;                                     // { i: Fläche, id: Modul }
+function selectMod(i, id) { if (stale()) return; const neu = S.sel[ck()] !== i; S.sel[ck()] = i; msel = { i, id }; if (neu) { redrawAnalysis(); clearTimeout(slow); slow = setTimeout(analyse, 60); } keep(); drawSide(); drawModules(); }
+function setTurn(p) { if (stale() || !modOf()) return; const { i, id } = msel, c = cfgs()[i], m = modOf(); if (cap(i) !== countOf(i)) { const p = chosen(i); clearPick(c); c.pick = p; c.n = p.length; } const t = { az: m.az, tilt: m.tilt, ...c.turn?.[id], ...p }; c.turn = { ...c.turn, [id]: t }; compute(); }
+const modOf = () => { const m = msel && cfgs()[msel.i].on && res[ck()]?.roofs[msel.i].mods.find(q => q.id === msel.id); return m && !m.off ? m : null; };
+const numOf = (i, id) => res[ck()].roofs[i].mods.filter(q => !q.off).findIndex(q => q.id === id) + 1;
+let modKey = '';
+function drawMod() {
+  const m = modOf(), box = $('modBox'); if (!m) { msel = null; box.hidden = true; modKey = ''; return; }
+  const { i, id } = msel, c = cfgs()[i], t = c.turn?.[id], key = ck() + i + '|' + id;
+  if (key !== modKey) {
+    modKey = key; const sl = (id, label, max, step, on) => el('div', { class: 'ctl' }, el('div', { class: 'top' }, el('label', { htmlFor: id }, label), el('output', { id: id + 'O' })), el('input', { id, type: 'range', min: 0, max, step, oninput: e => on(+e.target.value) }));
+    box.replaceChildren(el('header', {}, el('span', { id: 'mT' }), el('button', { class: 'ghost icon', 'aria-label': 'Schließen', onclick: () => { msel = null; drawMod(); drawSide(); drawModules(); } }, '✕')), sl('mAz', 'Himmelsrichtung', 355, 5, v => setTurn({ az: v })), sl('mTilt', 'Aufstellwinkel', 90, 1, v => setTurn({ tilt: v })), el('p', { class: 'hint', id: 'mH' }),
+      el('div', { class: 'row' }, el('button', { class: 'btn', id: 'mReset', onclick: () => { delete cfgs()[i].turn[id]; compute(); } }, 'Wie die anderen'), el('button', { class: 'btn', onclick: () => { msel = null; setPick(i, chosen(i).filter(q => q !== id)); } }, 'Wegnehmen')));
+  }
+  const az = Math.round(t?.az ?? m.az), ti = t?.tilt ?? m.tilt; $('mT').textContent = `Modul ${numOf(i, id)}, ${house().roofs[i].name}`; $('mAz').value = az; $('mAzO').textContent = `${az}° ${compassName(az)}`; $('mTilt').value = ti; $('mTiltO').textContent = nf(ti) + '°'; $('mReset').disabled = !t;
+  $('mH').className = m.eng ? 'hint err' : 'hint'; $('mH').textContent = m.eng ? 'Zu eng: Das Modul stößt an ein anderes oder an den Rand. Nimm ein Nachbarmodul weg.' : `${nf(m.y * S.wp / 1000)} kWh im Jahr. Bei Bedarf rückt das Modul etwas zur Seite.`;
+  box.hidden = false;
+}
+
+// ---------- Verbrauch, Speicher, Optimierung ----------
+const ZIEL = { geld: ['Ausgewogen', 'Höchste Ersparnis: selbst genutzter Strom und Einspeisung zusammen.'], eigen: ['Eigenverbrauch', 'Möglichst viel Solarstrom direkt oder über den Speicher selbst nutzen.'], kwh: ['Meiste kWh', 'Höchster Ertrag, egal wann er anfällt.'] };
+function buildAkku() {
+  const sl = (id, label, on) => el('div', { class: 'ctl', id: id + 'C' }, el('div', { class: 'top' }, el('label', { htmlFor: id }, label), el('output', { id: id + 'O' })), el('input', { id, type: 'range', oninput: e => { on(+e.target.value); drawAkku(); compute(); } }));
+  const sw = (id, label, on) => el('div', { class: 'line' }, el('span', {}, label), el('label', { class: 'sw' }, el('input', { id, type: 'checkbox', 'aria-label': label, onchange: e => on(e.target.checked) }), el('i')));
+  $('akkuBody').replaceChildren(sl('load', 'Stromverbrauch im Jahr', v => { useOf(S.id).kwh = v; }), el('div', { class: 'seg small wide', id: 'muster', role: 'group', 'aria-label': 'Wann wird Strom verbraucht?' }, ...Object.entries(MUSTER).map(([k, m]) => el('button', { 'data-k': k, onclick: () => { useOf(S.id).muster = k; drawAkku(); compute(); } }, m.name))),
+    sw('batOn', 'Mit Speicher rechnen', v => { batOf(S.id).on = v; drawAkku(); compute(); }), sl('bat', 'Speichergröße', v => { batOf(S.id).kwh = v; }), el('div', { id: 'planC' }, sw('plan', 'Vorausschauend laden', v => { batOf(S.id).plan = v; drawAkku(); compute(); }), el('p', { class: 'hint' }, 'Der Speicher nimmt vor allem die Mittagsspitze auf und ist abends trotzdem voll. Dafür muss er eine Wettervorhersage nutzen.')), el('p', { class: 'hint', id: 'akkuH' }),
+    el('div', { class: 'auto' }, el('h3', {}, 'Automatisch optimieren'), el('div', { class: 'seg small', id: 'goal', role: 'group', 'aria-label': 'Ziel der Optimierung' }, ...Object.entries(ZIEL).map(([k, [n]]) => el('button', { 'data-k': k, onclick: () => { S.goal = k; keep(); drawAkku(); } }, n))), el('p', { class: 'hint', id: 'goalH' }), sw('wander', 'Auch ausgeschaltete Dächer nutzen', v => { S.wander = v; keep(); }), el('button', { class: 'primary', id: 'autoBtn', onclick: auto }, 'Beste Aufstellung suchen'), el('div', { class: 'res', id: 'autoRes', hidden: true })));
+  $('load').min = 1000; $('load').max = 12000; $('load').step = 100; drawAkku();
+}
+function drawAkku() {
+  if (!$('load')) return; const u = useOf(S.id), b = batOf(S.id); $('load').value = u.kwh; $('loadO').textContent = nf(u.kwh) + ' kWh'; for (const e of $('muster').children) e.setAttribute('aria-pressed', e.dataset.k === u.muster);
+  $('bat').min = balkon() ? 0.5 : 2; $('bat').max = balkon() ? 6 : 20; $('bat').step = 0.5; $('bat').value = b.kwh; $('batO').textContent = nf(b.kwh, 1) + ' kWh'; $('batC').hidden = $('planC').hidden = !b.on; $('plan').checked = !!b.plan; $('batOn').checked = b.on; $('wander').checked = S.wander;
+  for (const e of $('goal').children) e.setAttribute('aria-pressed', e.dataset.k === S.goal); $('goalH').textContent = ZIEL[S.goal][1]; drawAkkuOut();
+}
+function drawAkkuOut() { const e = res[ck()]?.energy; if (e && $('akkuH')) $('akkuH').textContent = e.pv < 1 ? 'Noch kein Modul gesetzt.' : `${nf(e.own)} kWh nutzt du selbst, das sind ${nf(e.own / e.pv * 100)} % vom Solarstrom. Damit sind ${nf(e.autark * 100)} % vom Verbrauch gedeckt.`; drawAuto(); }
+const lastAuto = {};                                  // letztes Ergebnis je Planung, mit der Aufstellung davor
+async function auto() {
+  if (stale()) return;
+  const k = ck(), id = S.id, old = structuredClone(cfgs()), plan = !!batOf(id).plan, b = $('autoBtn'); if (!total(id).count) return toast('Schalte zuerst eine Fläche ein. Verteilt werden so viele Module, wie du gesetzt hast.', 6000);
+  b.disabled = true; b.textContent = 'Varianten werden verglichen …'; clearTimeout(slow); scanN++;
+  try {
+    const r = await rpc('optimise', { id, cfgs: old, opt: opt(), use: useArg(id), goal: S.goal, wander: S.wander });
+    if (k !== ck() || !r) return toast('Abgebrochen, weil sich eine Einstellung geändert hat.');
+    if (r.cfgs) { S.cfg[k] = r.cfgs; batOf(id).plan = r.plan; msel = null; editKey = ''; if (!r.cfgs[sel()].on) S.sel[k] = Math.max(0, r.cfgs.findIndex(c => c.on)); }
+    lastAuto[k] = { ...r, old, was: plan, goal: S.goal, stamp: stamp(id) }; drawAkku(); await compute();
+  } catch (e) { console.error(e); toast('Die Optimierung ist fehlgeschlagen: ' + e.message, 6000); } finally { b.disabled = false; b.textContent = 'Beste Aufstellung suchen'; }
+}
+// Ergebnis nur zeigen, solange es zur aktuellen Aufstellung passt. Der Weg zurück bleibt auch danach
+const fresh = () => { const q = lastAuto[ck()]; return q && q.stamp === stamp(S.id) ? q : null; };
+function drawAuto() {
+  const k = ck(), q = lastAuto[k], f = fresh(), box = $('autoRes'); box.hidden = !q || !f && !q.cfgs; if (box.hidden) return;
+  const d = (x, y, u) => el('div', {}, `${nf(x)} → `, el('b', {}, `${nf(y)} ${u}`)), back = t => el('button', { onclick: () => { S.cfg[k] = q.old; batOf(S.id).plan = q.was; delete lastAuto[k]; drawAkku(); editKey = ''; msel = null; compute(); } }, t);
+  box.replaceChildren(...(!f ? [back('Zurück zur Aufstellung vor der Optimierung')] : !q.cfgs ? [q.steps > 4 ? `Deine Aufstellung ist schon die beste von ${nf(q.steps)} Varianten.` : `Das Dach gibt Winkel und Richtung vor, hier ist nichts zu verbessern.${S.wander ? '' : ' Mit dem Schalter oben kommen andere Dächer dazu.'}`] : [el('div', {}, `Beste von ${nf(q.steps)} Varianten:`), d(q.before.own, q.after.own, 'kWh selbst genutzt'), d(q.before.pv - q.before.lost, q.after.pv - q.after.lost, 'kWh Ertrag'), d(q.before.money, q.after.money, '€ Ersparnis im Jahr'), q.plan && !q.was ? el('div', {}, 'Der Speicher lädt jetzt vorausschauend.') : '', back('Rückgängig')]));
+}
 
 async function best(goal) {
+  if (stale()) return; const k = ck();
   const i = sel(), r = house().roofs[i], c = cfgs()[i], cand = []; toast('Suche den besten Winkel …', 0);
   let azs = [r.az]; if (flat(r)) { azs = [...new Set([180, ...axes(r), ...(c.n != null ? [(await mapOf(S.id, i)).best.az] : [])])]; }
-  for (const az of azs) for (const ew of flat(r) && goal === 'sum' && c.n == null ? [false, true] : [false]) for (const s of await rpc('scan', { id: S.id, roof: i, cfg: { ...c, az, ew }, opt: opt() })) if (s.count && !(ew && s.tilt > 15)) cand.push({ ...s, az, ew });
-  if (!cand.length) return toast('Auf diese Fläche passt kein Modul.');
-  const b = goal === 'sum' ? pickBest(cand) : cand.reduce((x, y) => y.spec > x.spec ? y : x); setCfg(i, { tilt: b.par ? r.tilt : b.tilt, az: b.az, ew: b.ew });
+  for (const az of azs) for (const ew of flat(r) && goal === 'sum' && c.n == null ? [false, true] : [false]) for (const s of await rpc('scan', { id: S.id, roof: i, cfg: { ...c, az, ew }, opt: opt(), use: useArg(S.id) })) if (s.count && !(ew && s.tilt > 15)) cand.push({ ...s, az, ew });
+  if (k !== ck() || stale()) return; if (!cand.length) return toast('Auf diese Fläche passt kein Modul.');
+  const b = goal === 'sum' ? pickBest(cand) : cand.reduce((x, y) => y.spec > x.spec ? y : x); c.on = true; setCfg(i, { tilt: b.par ? r.tilt : b.tilt, az: b.az, ew: b.ew });
   toast(`${b.par ? 'Parallel zum Dach' : b.tilt + '° Neigung'}${flat(r) ? (b.ew ? `, Ost-West (${b.az}°)` : `, nach ${compassName(b.az)} (${b.az}°)`) : ''}: ${mods(b.count)}, ${nf(b.kwh)} kWh im Jahr`, 6000);
 }
 
 // ---------- Zeichnen ----------
 function drawArt() { for (const b of $('art').children) b.setAttribute('aria-pressed', b.dataset.a === S.art); $('artH').hidden = !balkon(); $('roofsT').textContent = balkon() ? 'Wo sollen die Module hin?' : 'Dachflächen'; }
-function drawModules() { const r = res[ck()]; if (r) scene.modules(r.roofs, cfgs().map(c => c.on), sel(), scene.mode === 'schatten' ? r.live.tau : null); }
+function drawModules() { const r = res[ck()]; if (r) scene.modules(r.roofs, cfgs().map(c => c.on), sel(), scene.mode === 'schatten' ? r.live.tau : null, msel); }
 function drawCompass(h) {
   const s = scene?.sunNow; let o = '<circle r="46" fill="none" stroke="currentColor" stroke-opacity=".25" stroke-width="1.5"/>'; const at = (a, r) => [Math.sin((a - h) * RAD) * r, -Math.cos((a - h) * RAD) * r];
   [['N', 0], ['O', 90], ['S', 180], ['W', 270]].forEach(([n, a]) => { const [x, y] = at(a, 32); o += `<text x="${x}" y="${y + 5}" text-anchor="middle" font-size="14" font-weight="${n === 'N' ? 700 : 500}" fill="currentColor" fill-opacity="${n === 'N' ? 1 : 0.6}">${n}</text>`; });
@@ -166,11 +235,11 @@ function drawCompass(h) {
 }
 function drawNow(l) { const s = scene.sunNow; $('nowKw').textContent = power(l.kw); $('nowSun').textContent = s.el > 0 ? `Sonne ${nf(s.el)}° hoch, ${compassName(s.az)}` : 'Sonne ist untergegangen'; $('nowSh').textContent = l.max > 0.05 ? `${nf(l.shade * 100)} % der Module im Schatten` : ' '; }
 function drawSide() {
-  const r = res[ck()], h = house(), cs = cfgs(), i = sel(); if (!r) return;
-  $('roofs').replaceChildren(...h.roofs.map((q, k) => { const s = r.roofs[k]; return el('li', { class: (k === i ? 'sel ' : '') + (cs[k].on ? '' : 'off') }, el('button', { class: 'pick', onclick: () => pickRoof(k), 'aria-current': k === i }, el('span', { class: 'dot', style: `background:${C.LIGHT.cat[k]}` }), el('span', { class: 'nm' }, q.name), el('span', { class: 'val' }, nf(s.kwh) + ' kWh'), el('small', {}, el('span', {}, `${nf(q.tilt)}° ${compassName(q.az)}`.replace(/^[01]° .*/, 'flach')), el('span', {}, `${mods(s.count)}, ${nf(s.spec)} kWh/kWp`))), el('label', { class: 'sw' }, el('input', { type: 'checkbox', checked: cs[k].on, 'aria-label': q.name + ' belegen', onchange: e => { cs[k].on = e.target.checked; compute(); } }), el('i'))); }));
-  drawEdit();
-  const t = total(S.id), wp = Math.round(t.kwp * 1000), over = wp > BALKON.wp; $('artH').className = over ? 'hint err' : 'hint'; $('artH').textContent = over ? `${nf(wp)} Wp sind zu viel für ein Balkonkraftwerk. Erlaubt sind ${nf(BALKON.wp)} Wp, das sind ${mods(Math.floor(BALKON.wp / S.wp))} mit ${S.wp} Wp.` : `Der Wechselrichter gibt höchstens 800 W ab, die Module dürfen zusammen ${nf(BALKON.wp)} Wp haben. Jede Fläche zeigt, was sie einbringt.`;
-  $('sum').replaceChildren(...[[nf(t.kwh) + ' kWh', 'im Jahr'], [size(t.kwp), mods(t.count)], [nf(t.spec), 'kWh je kWp']].map(([a, b]) => el('div', {}, el('b', {}, a), el('span', {}, b))));
+  const r = res[ck()], h = house(), cs = cfgs(), i = sel(); if (!r) return; drawn = ck();
+  $('roofs').replaceChildren(...h.roofs.map((q, k) => { const s = r.roofs[k]; return el('li', { class: (k === i ? 'sel ' : '') + (cs[k].on ? '' : 'off') }, el('button', { class: 'pick', onclick: () => pickRoof(k), 'aria-current': k === i }, el('span', { class: 'dot', style: `background:${C.LIGHT.cat[k]}` }), el('span', { class: 'nm' }, q.name), el('span', { class: 'val' }, cs[k].on ? nf(s.kwh) + ' kWh' : 'aus'), el('small', {}, el('span', {}, `${nf(q.tilt)}° ${compassName(q.az)}`.replace(/^[01]° .*/, 'flach')), el('span', {}, `${cs[k].on ? mods(s.count) : s.cap ? 'Platz für ' + s.cap : 'kein Platz'}${s.cap ? `, ${nf(s.spec)} kWh/kWp` : ''}`))), el('label', { class: 'sw' }, el('input', { type: 'checkbox', checked: cs[k].on, 'aria-label': q.name + ' belegen', onchange: e => setOn(k, e.target.checked) }), el('i'))); }));
+  drawEdit(); drawMod(); drawAkkuOut();
+  const t = total(S.id), wp = Math.round(t.kwp * 1000), over = wp > BALKON.wp; $('artH').className = over ? 'hint err' : 'hint'; $('artH').textContent = over ? `${nf(wp)} Wp sind zu viel für ein Balkonkraftwerk. Erlaubt sind ${nf(BALKON.wp)} Wp, das sind ${mods(Math.floor(BALKON.wp / S.wp))} mit ${S.wp} Wp.` : `Der Wechselrichter gibt höchstens 800 W ab, die Module dürfen zusammen ${nf(BALKON.wp)} Wp haben. Alle eingeschalteten Flächen zählen zusammen.`;
+  $('sum').replaceChildren(...[[nf(t.kwh) + ' kWh', 'im Jahr'], [size(t.kwp), mods(t.count)], [nf(r.energy.own) + ' kWh', 'selbst genutzt']].map(([a, b]) => el('div', {}, el('b', {}, a), el('span', {}, b))));
 }
 let editKey = '';
 function drawEdit() {
@@ -180,13 +249,15 @@ function drawEdit() {
     box.replaceChildren(...[el('h2', {}, r.name, el('small', {}, flat(r) ? 'frei drehbar' : `fest nach ${compassName(r.az)}, ${nf(r.az)}°`)), el('div', { class: 'ctl' }, el('div', { class: 'top' }, el('label', { htmlFor: 'cnt' }, 'Anzahl Module'), el('output', { id: 'cntO' })), el('div', { class: 'step' }, el('button', { class: 'btn', 'aria-label': 'Ein Modul weniger', onclick: () => setCount(i, countOf(i) - 1) }, '−'), el('input', { id: 'cnt', type: 'range', min: 0, max: s.cap, step: 1, oninput: e => setCount(i, +e.target.value) }), el('button', { class: 'btn', 'aria-label': 'Ein Modul mehr', onclick: () => setCount(i, countOf(i) + 1) }, '+'))), el('p', { class: 'hint', id: 'cntH' }),
       sl('tilt', flat(r) ? 'Aufstellwinkel' : 'Dach- und Aufstellwinkel', 0, c.ew ? 45 : 90, 1, v => setCfg(i, { tilt: Math.abs(v - r.tilt) < 0.7 ? r.tilt : v })), el('p', { class: 'hint', id: 'tiltH' }), el('div', { id: 'fig' }),
       el('div', { class: 'row' }, el('button', { class: 'btn', onclick: () => best('sum'), title: 'Winkel mit dem höchsten Ertrag für die ganze Fläche' }, 'Meiste kWh gesamt'), el('button', { class: 'btn', onclick: () => best('spec'), title: 'Winkel mit dem höchsten Ertrag je Modul' }, 'Meiste kWh je Modul')),
-      flat(r) ? sl('az', 'Himmelsrichtung', 0, 355, 5, v => setCfg(i, { az: v })) : null,
+      flat(r) ? sl('az', 'Himmelsrichtung für alle', 0, 355, 5, v => setCfg(i, { az: v })) : null,
+      flat(r) ? el('div', { class: 'ctl', id: 'chipsC' }, el('span', {}, 'Einzelne Module drehen'), el('div', { class: 'chips', id: 'chips' })) : null,
       s.rack && !c.ew ? sl('gap', 'Reihenabstand', 0.5, 4, 0.1, v => setCfg(i, { gap: v })) : null,
       flat(r) ? el('div', { class: 'line' }, el('span', {}, 'Doppelreihen (Ost-West-Bauweise)'), el('label', { class: 'sw' }, el('input', { type: 'checkbox', checked: c.ew, 'aria-label': 'Ost-West-Doppelreihen', onchange: e => setCfg(i, e.target.checked ? { ew: true, az: 90, tilt: 10 } : { ew: false, az: 180 }) }), el('i'))) : null,
       el('div', { class: 'line' }, el('span', {}, 'Format'), el('div', { class: 'seg small', role: 'group' }, ...[['auto', 'Auto'], ['hoch', 'Hoch'], ['quer', 'Quer']].map(([v, t]) => el('button', { 'aria-pressed': c.orient === v, onclick: () => setCfg(i, { orient: v }) }, t))))].filter(Boolean));
   }
-  const n = countOf(i), top = balkon() ? Math.min(s.cap, 8) : s.cap; $('cnt').max = Math.max(top, n); $('cnt').value = n; $('cntO').textContent = !s.cap ? 'kein Platz' : balkon() ? n : n === s.cap ? `${n}, voll belegt` : `${n} von ${s.cap}`;
-  $('cntH').textContent = !s.cap ? 'Mit diesen Einstellungen passt hier kein Modul.' : !c.on ? 'Diese Fläche ist aus. Der Schalter in der Liste nimmt sie dazu.' : c.pick || c.off ? 'Von Hand gewählt, der Schieber sucht neu.' : n < s.cap ? 'Beste Plätze, per Klick in 3D änderbar.' : 'Zum Weglassen in 3D auf ein Modul klicken.';
+  const n = countOf(i), top = balkon() ? Math.min(s.cap, 8) : s.cap; $('cnt').max = Math.max(top, n); $('cnt').value = n; const sum = cfgs().reduce((a, q, k) => a + countOf(k), 0); $('cntO').textContent = (!s.cap ? 'kein Platz' : balkon() && c.on ? n : n === s.cap ? `${n}, voll belegt` : `${n} von ${s.cap}`) + (s.cap && sum !== n ? `, insgesamt ${sum}` : '');
+  $('cntH').textContent = !s.cap ? 'Mit diesen Einstellungen passt hier kein Modul.' : !c.on ? `Fläche ist aus. Mit dem Schieber kommen Module dazu${balkon() ? '' : `, Platz ist für ${s.cap}`}.` : c.pick || c.off ? 'Von Hand gewählt, der Schieber sucht neu.' : flat(r) ? 'Klick auf ein Modul: drehen oder wegnehmen.' : n < s.cap ? 'Beste Plätze, per Klick in 3D änderbar.' : 'Zum Weglassen in 3D auf ein Modul klicken.';
+  if ($('chips')) { const ms = c.on ? s.mods.filter(q => !q.off) : []; $('chipsC').hidden = !ms.length; $('chips').replaceChildren(...ms.map((m, k) => { const b = el('button', { class: (c.turn?.[m.id] ? 'own ' : '') + (m.eng ? 'eng' : ''), 'aria-pressed': msel?.i === i && msel.id === m.id, 'aria-label': `Modul ${k + 1}, ${compassName(m.az)}`, title: `${nf(m.az)}° ${compassName(m.az)}, ${nf(m.tilt)}°`, onclick: () => selectMod(i, m.id) }); b.innerHTML = `<svg viewBox="-8 -8 16 16" width="15" height="15"><path d="M0 -6L4.5 5L0 2.5L-4.5 5Z" fill="currentColor" transform="rotate(${m.az})"/></svg>${k + 1}`; return b; })); }
   $('tilt').value = c.tilt; $('tiltO').textContent = nf(c.tilt) + '°'; if ($('az')) { $('az').value = c.az; $('azO').textContent = c.ew ? `${nf(c.az)}° / ${nf((c.az + 180) % 360)}°` : `${nf(c.az)}° ${compassName(c.az)}`; } if ($('gap')) { $('gap').value = c.gap; $('gapO').textContent = nf(c.gap, 1) + ' × Höhe'; }
   const d = c.tilt - (flat(r) ? 0 : r.tilt); $('tiltH').textContent = s.rack ? (d < 0 ? `${nf(-d)}° flacher als das Dach, aufgeständert` : `${nf(d)}° steiler als ${flat(r) ? 'die Fläche' : 'das Dach'}, aufgeständert`) : 'Liegt parallel auf dem Dach';
   $('fig').innerHTML = tiltFig(r, c, theme());
@@ -211,7 +282,25 @@ function drawEval() {
   const p = put('month', C.monthly(Q, plotW('month'), 290, se, S.month)); if (se.length > 1) p.append(legend(se.map(q => [q.color, q.name])));
   $('cap-month').textContent = `${h.title}, ${nf(sum.slice(3, 9).reduce((a, b) => a + b, 0) / (t.kwh || 1) * 100)} % fallen zwischen April und September an`;
   $('tab-month').replaceChildren(table(['kWh', ...se.map(q => q.name), 'Summe', 'pro Tag'], MONTHS.map((m, i) => [m, ...se.map(q => nf(q.v[i])), nf(sum[i]), nf(sum[i] / MDAYS[i], 1)]), ['Jahr', ...se.map(q => nf(q.v.reduce((a, b) => a + b, 0))), nf(t.kwh), nf(t.kwh / 365, 1)], S.month));
-  drawDaily(); drawRoofTable(); drawCompare();
+  drawDaily(); drawRoofTable(); drawCompare(); drawEnergy();
+}
+const dayOf = (e, m) => Object.fromEntries(Object.entries(e.day).map(([k, a]) => [k, Array.from(a.slice(m * 24, m * 24 + 24))]));
+export const BIL = Q => [['direct', Q.direct || Q.sun, 'direkt genutzt'], ['charge', Q.akku, 'in den Speicher'], ['feed', Q.feed, 'eingespeist'], ['lost', Q.solid, 'nicht nutzbar']];
+function drawEnergy() {
+  const r = res[ck()]; if (!r) return; const e = r.energy, Q = theme(), u = r.use, D = dayOf(e, S.month), la = fresh(), kap = v => nf(v, v % 1 ? 1 : 0);
+  $('kpis2').replaceChildren(...[['Selbst genutzt', nf(e.own) + ' kWh', `${nf(e.pv ? e.own / e.pv * 100 : 0)} % vom Solarstrom`], ['Gedeckter Verbrauch', nf(e.autark * 100) + ' %', `von ${nf(e.load)} kWh im Jahr`], ['Eingespeist', nf(e.feed) + ' kWh', balkon() ? 'ohne Vergütung' : `für ${nf(S.feed, 1)} ct je kWh`], ['Aus dem Netz', nf(e.grid) + ' kWh', `zu ${nf(S.price, S.price % 1 ? 1 : 0)} ct je kWh`], ['Ersparnis', nf(e.money) + ' €', 'im Jahr, ohne Anschaffung']].map(([a, b, c]) => el('div', {}, el('span', {}, a), el('b', {}, b), el('small', {}, c))));
+  const fl = C.flow(Q, plotW('flow'), 290, D, S.month); put('flow', fl).append(legend([[Q.direct || Q.sun, 'direkt vom Dach'], ...(u.cap ? [[Q.akku, 'aus dem Speicher']] : []), [Q.solid, 'aus dem Netz'], ...(fl.line ? [[Q.ink, 'Solarertrag', 1]] : [])]));
+  const s = a => a.reduce((x, y) => x + y, 0), ver = s(D.direct) + s(D.bat) + s(D.grid); $('cap-flow').textContent = `Mittlerer Tag im ${MONTHS[S.month]}: ${nf((s(D.direct) + s(D.bat)) / ver * 100)} % vom Verbrauch kommen vom Dach${u.cap ? `, davon ${nf(s(D.bat), 1)} kWh über den Speicher` : ''}`;
+  $('tab-flow').replaceChildren(table(['Uhrzeit', 'Solarertrag kW', 'direkt', 'aus Speicher', 'aus Netz', 'in Speicher', 'ins Netz'], D.pv.map((v, k) => [clock(k), nf(v, 2), nf(D.direct[k], 2), nf(D.bat[k], 2), nf(D.grid[k], 2), nf(D.charge[k], 2), nf(D.feed[k], 2)]), ['kWh am Tag', ...['pv', 'direct', 'bat', 'grid', 'charge', 'feed'].map(k => nf(s(D[k]), 1))]));
+  $('card-soc').hidden = !u.cap; if (u.cap) { const hi = Math.max(...D.soc), lo = Math.min(...D.soc), at = v => clock(D.soc.indexOf(v) + 1); put('soc', C.soc(Q, plotW('soc'), 290, D, u.cap, S.month)); $('cap-soc').textContent = `Mittlerer Tag im ${MONTHS[S.month]}: am vollsten um ${at(hi)} Uhr mit ${nf(hi, 1)} kWh, am leersten um ${at(lo)} Uhr mit ${nf(lo, 1)} kWh. ${u.plan ? 'Lädt vorausschauend.' : 'Lädt sofort.'}`; $('tab-soc').replaceChildren(table(['Ende der Stunde', 'Ladestand kWh', 'geladen kWh', 'entnommen kWh'], D.soc.map((v, k) => [clock(k + 1), nf(v, 2), nf(D.charge[k], 2), nf(D.bat[k], 2)]))); }
+  const se = BIL(Q).filter(([k]) => e[k] > 0.5).map(([k, c, n]) => ({ name: n, color: c, v: Array.from(e.mon[k]) })); put('bil', C.monthly(Q, plotW('bil'), 290, se, S.month)).append(legend(se.map(q => [q.color, q.name])));
+  $('cap-bil').textContent = e.lost < 1 ? 'Solarstrom je Monat nach Verwendung' : `Solarstrom je Monat nach Verwendung. ${nf(e.lost)} kWh gehen im Jahr ${balkon() ? 'an der 800-W-Grenze' : 'an der Einspeisegrenze'} verloren.`;
+  $('tab-bil').replaceChildren(table(['kWh', ...se.map(q => q.name), 'aus dem Netz', 'gedeckt'], MONTHS.map((m, i) => [m, ...se.map(q => nf(q.v[i])), nf(e.mon.grid[i]), nf((1 - e.mon.grid[i] / e.mon.load[i]) * 100) + ' %']), ['Jahr', ...se.map(q => nf(q.v.reduce((a, b) => a + b, 0))), nf(e.grid), nf(e.autark * 100) + ' %'], S.month));
+  const z = e.sizes[0], cur = e.sizes.find(q => q.cap === u.cap); put('size', C.sizes(Q, plotW('size'), 290, e.sizes, u.cap));
+  $('cap-size').textContent = u.cap ? `${kap(u.cap)} kWh Speicher sparen im Jahr ${nf(cur.money - z.money)} € mehr als ohne und werden rund ${nf(cur.cycles)}-mal voll geladen.` : `Ohne Speicher gerechnet. Zum Vergleich: ${kap(e.sizes[3].cap)} kWh würden im Jahr ${nf(e.sizes[3].money - z.money)} € mehr sparen.`;
+  $('tab-size').replaceChildren(table(['Speicher', 'selbst genutzt', 'gedeckt', 'Ersparnis', 'mehr als ohne'], e.sizes.map(q => [q.cap ? kap(q.cap) + ' kWh' : 'ohne', nf(q.own) + ' kWh', nf(q.autark * 100) + ' %', nf(q.money) + ' €', q.cap ? nf(q.money - z.money) + ' €' : '–']), null, e.sizes.indexOf(cur)));
+  $('card-tips').hidden = !la; $('cap-tips').textContent = la ? `Ziel „${ZIEL[la.goal][0]}“, ${nf(la.steps)} Varianten verglichen` : '';
+  $('plot-tips').replaceChildren(la ? el('div', { class: 'tw' }, table(['', 'vorher', 'nachher'], [['Ertrag', la.before.pv - la.before.lost, la.after.pv - la.after.lost, 'kWh'], ['Selbst genutzt', la.before.own, la.after.own, 'kWh'], ['Aus dem Netz', la.before.grid, la.after.grid, 'kWh'], ['Nicht nutzbar', la.before.lost, la.after.lost, 'kWh'], ['Ersparnis im Jahr', la.before.money, la.after.money, '€']].map(([n, a, b, u]) => [n, nf(a) + ' ' + u, nf(b) + ' ' + u]))) : '');
 }
 export const avgDay = (id, m) => { const t = total(id), a = Array(24).fill(0); t.on.forEach(i => { for (let k = 0; k < 24; k++) a[k] += res[ck(id)].roofs[i].prof[m * 24 + k]; }); return a; };
 function drawDaily() {
@@ -237,11 +326,11 @@ export const roofRows = id => H[id].roofs.map((r, i) => { const s = res[ck(id)].
 function drawRoofTable() {
   if (!res[ck()]) return;
   const rows = roofRows(S.id).sort((a, b) => b.s.spec - a.s.spec), t = total(S.id); $('cap-roofs').textContent = 'Sortiert nach Ertrag je kWp. „Vom Optimum“ vergleicht Neigung und Richtung mit dem besten Wert an dieser Stelle.';
-  $('plot-roofs').replaceChildren(el('div', { class: 'tw' }, table(['Fläche', 'Neigung', 'Richtung', 'Module', 'kWp', 'kWh im Jahr', 'kWh je kWp', 'Schatten', 'Vom Optimum'], rows.map(q => [dotName(q.i, q.r.name + (q.c.on ? '' : ' (aus)')), nf(q.c.tilt) + '°', q.c.ew ? 'Ost-West' : compassName(flat(q.r) ? q.c.az : q.r.az), q.s.count, nf(q.s.kwp, 1), nf(q.s.kwh), nf(q.s.spec), nf(q.s.shade * 100) + ' %', q.pct == null || q.c.ew ? '–' : nf(q.pct * 100) + ' %']), ['Belegt', '', '', t.count, nf(t.kwp, 1), nf(t.kwh), nf(t.spec), nf(t.shade * 100) + ' %', '']))); $('plot-roofs').classList.remove('busy');
+  $('plot-roofs').replaceChildren(el('div', { class: 'tw' }, table(['Fläche', 'Neigung', 'Richtung', 'Module', 'kWp', 'kWh im Jahr', 'kWh je kWp', 'Schatten', 'Vom Optimum'], rows.map(q => [dotName(q.i, q.r.name + (q.c.on ? '' : ' (aus)')), nf(q.c.tilt) + '°', q.s.spun ? 'gemischt' : q.c.ew ? 'Ost-West' : compassName(flat(q.r) ? q.c.az : q.r.az), ...(q.c.on ? [q.s.count, nf(q.s.kwp, 1), nf(q.s.kwh)] : ['–', '–', '–']), nf(q.s.spec), nf(q.s.shade * 100) + ' %', q.pct == null || q.c.ew ? '–' : nf(q.pct * 100) + ' %']), ['Belegt', '', '', t.count, nf(t.kwp, 1), nf(t.kwh), nf(t.spec), nf(t.shade * 100) + ' %', '']))); $('plot-roofs').classList.remove('busy');
 }
 const done = () => houses.map(h => h.id).filter(id => H[id] && res[ck(id)]);
-export const compareRows = () => done().map(id => { const t = total(id); return [H[id].title, t.on.map(i => H[id].roofs[i].name).join(', ') || 'keine', t.count, nf(t.kwp, 1), nf(t.kwh), nf(t.spec), nf(t.shade * 100, 1) + ' %']; });
-export const CMP = ['Haus', 'Belegte Flächen', 'Module', 'kWp', 'kWh im Jahr', 'kWh je kWp', 'Schatten'];
+export const compareRows = () => done().map(id => { const t = total(id); return [H[id].title, t.on.map(i => H[id].roofs[i].name).join(', ') || 'keine', t.count, nf(t.kwp, 1), nf(t.kwh), nf(t.spec), nf(t.shade * 100, 1) + ' %', nf(res[ck(id)].energy.own)]; });
+export const CMP = ['Haus', 'Belegte Flächen', 'Module', 'kWp', 'kWh im Jahr', 'kWh je kWp', 'Schatten', 'selbst genutzt'];
 function drawCompare() { const w = compareRows(); const cut = a => a.filter((_, i) => i !== 1); $('cap-cmp').textContent = (balkon() ? 'Balkonkraftwerk mit' : 'Dachanlage mit') + ' den jeweils eingestellten Flächen, Winkeln und Modulen'; $('plot-cmp').replaceChildren(el('div', { class: 'tw' }, table(cut(CMP), w.map(cut), null, done().indexOf(S.id))), ...w.map(q => el('p', { class: 'hint' }, `${q[0]}: ${q[1]}`))); }
 
 function tip(e) {
@@ -253,8 +342,8 @@ function tip(e) {
 async function pdf() {
   const b = $('pdf'); b.disabled = true; b.textContent = 'Bericht wird erstellt …';
   try {
-    await others(); const id = S.id, i = sel(); for (let k = 0; k < H[id].roofs.length; k++) await mapOf(id, k); const scan = await rpc('scan', { id, roof: i, cfg: cfgs()[i], opt: opt() });
-    const { report } = await import('./report.js'); const name = await report({ S, h: H[id], r: res[ck(id)], cfg: cfgs(), balkon: balkon(), size, mods, t: total(id), sel: i, map: await mapOf(id, i), scan, rows: roofRows(id), cmp: compareRows(), CMP, avg: avgDay(id, S.month), scene, sources: SOURCES, compassName, clock, flat }); toast(name + ' wurde gespeichert.');
+    await others(); const id = S.id, i = sel(); for (let k = 0; k < H[id].roofs.length; k++) await mapOf(id, k); const scan = await rpc('scan', { id, roof: i, cfg: cfgs()[i], opt: opt(), use: useArg(id) });
+    const { report } = await import('./report.js'); const name = await report({ S, h: H[id], r: res[ck(id)], cfg: cfgs(), balkon: balkon(), energy: res[ck(id)].energy, day: dayOf(res[ck(id)].energy, S.month), use: res[ck(id)].use, muster: MUSTER[useOf(id).muster].name.toLowerCase(), BIL, size, mods, t: total(id), sel: i, map: await mapOf(id, i), scan, rows: roofRows(id), cmp: compareRows(), CMP, avg: avgDay(id, S.month), scene, sources: SOURCES, compassName, clock, flat }); toast(name + ' wurde gespeichert.');
   } catch (e) { console.error(e); toast('Der Bericht konnte nicht erstellt werden: ' + e.message, 7000); } finally { b.disabled = false; b.textContent = 'Als PDF speichern'; }
 }
 boot();

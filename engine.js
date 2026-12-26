@@ -110,7 +110,10 @@ export function sunLocal(house, month, hour, day = 15, year = 2026) {
 export function prepareWeather(ab, lat, lon) {
   const N = 8760, raw = new Int16Array(ab), Y = 2025, t0 = Date.UTC(Y, 0, 1), idx = [];
   const col = k => new Float32Array(k);
-  const out = { n: 0, sx: col(N), sy: col(N), sz: col(N), el: col(N), bni: col(N), dhi: col(N), ghi: col(N), ai: col(N), ta: col(N), ws: col(N), month: new Uint8Array(N), hour: new Uint8Array(N), bin: new Int32Array(N) };
+  const out = { n: 0, sx: col(N), sy: col(N), sz: col(N), el: col(N), bni: col(N), dhi: col(N), ghi: col(N), ai: col(N), ta: col(N), ws: col(N), month: new Uint8Array(N), hour: new Uint8Array(N), bin: new Int32Array(N), at: new Uint16Array(N) };
+  // Kalender aller 8760 Stunden in Ortszeit, für Verbrauch und Speicher
+  const all = out.all = { month: new Uint8Array(N), hour: new Uint8Array(N), wd: new Uint8Array(N), day: new Uint16Array(N) };
+  for (let i = 0; i < N; i++) { const t = t0 + (i - 0.5) * 3600000, l = new Date(t + tzOffset(t) * 3600000), y = Math.max(t0, l.getTime()); const d = new Date(y); all.month[i] = d.getUTCMonth(); all.hour[i] = l.getUTCHours(); all.wd[i] = d.getUTCDay(); all.day[i] = 1 + Math.floor((y - t0) / 86400000) % 365; }
   let ghiSum = 0;
   for (let i = 0; i < N; i++) {
     const ghi = raw[i] / 10, dhi = Math.min(raw[N + i] / 10, ghi);
@@ -123,7 +126,7 @@ export function prepareWeather(ab, lat, lon) {
     const mean = s / 5; let sx = 0, sy = 0, sz = 0.02;
     if (s > 0) { const l = Math.hypot(x, y, z); sx = x / l; sy = y / l; sz = z / l; }
     let bni = mean > 0.02 ? Math.min((ghi - dhi) / mean, 1000) : 0;
-    const n = out.n++, doy = i / 24, ext = 1361 * (1 + 0.033 * Math.cos(2 * Math.PI * doy / 365)), loc = new Date(t + tzOffset(t) * 3600000);
+    const n = out.n++, doy = i / 24; out.at[n] = i; const ext = 1361 * (1 + 0.033 * Math.cos(2 * Math.PI * doy / 365)), loc = new Date(t + tzOffset(t) * 3600000);
     out.sx[n] = sx; out.sy[n] = sy; out.sz[n] = sz; out.el[n] = Math.asin(sz) * DEG;
     out.bni[n] = bni; out.dhi[n] = ghi - bni * mean; out.ghi[n] = ghi; out.ai[n] = bni / ext;
     out.ta[n] = raw[2 * N + i] / 10; out.ws[n] = raw[3 * N + i] / 10;
@@ -273,6 +276,35 @@ export function layoutRoof(h, ri, cfg, opt) {
   return { mods, quer: !!best.q, rack };
 }
 
+// ---------- Einzeln gedrehte Module auf flachen Flächen ----------
+const quad = m => { const [x, y] = m.c, a = m.u[0] * m.hw, b = m.u[1] * m.hw, c = m.v[0] * m.hh, d = m.v[1] * m.hh; return [[x - a - c, y - b - d], [x + a - c, y + b - d], [x + a + c, y + b + d], [x - a + c, y - b + d]]; };
+// Überlappen sich zwei konvexe Vierecke im Grundriss (mit Mindestabstand gap)?
+function overlap(A, B, gap) {
+  for (const P of [A, B]) for (let i = 0; i < P.length; i++) {
+    const [x0, y0] = P[i], [x1, y1] = P[(i + 1) % P.length], l = Math.hypot(x1 - x0, y1 - y0); if (l < 1e-6) continue;
+    const nx = (y1 - y0) / l, ny = (x0 - x1) / l, pr = Q => Q.map(([x, y]) => x * nx + y * ny), a = pr(A), b = pr(B);
+    if (Math.min(...b) - Math.max(...a) >= gap || Math.min(...a) - Math.max(...b) >= gap) return false;
+  }
+  return true;
+}
+// Dreht Modul m auf az/tilt um seine Mitte und stellt es an die Stelle x, y
+function turned(r, m, t, x, y) {
+  const az = (t.az + 360) % 360, tilt = t.tilt ?? m.tilt, D = [Math.sin(az * RAD), Math.cos(az * RAD)], cs = Math.cos(tilt * RAD), sn = Math.sin(tilt * RAD);
+  return { ...m, az, tilt, n: normalOf(tilt, az), u: [D[1], -D[0], 0], v: [-D[0] * cs, -D[1] * cs, sn], c: [x, y, planeZ(r, x, y) + 0.12 + m.hh * sn], turned: true };
+}
+// Setzt alle gedrehten Module. Ist es zu eng, rückt ein Modul bis 1,6 m zur Seite. Findet sich kein Platz, bleibt es stehen und wird als eng gemeldet
+function applyTurns(h, ri, act, turn, opt, ignore) {
+  const r = h.roofs[ri], obs = h.obstacles.filter(o => o.roof === ri && !(ignore || []).includes(o.kind)).map(o => { const a = o.az * RAD, u = [Math.cos(a) * o.w / 2, -Math.sin(a) * o.w / 2], v = [Math.sin(a) * o.d / 2, Math.cos(a) * o.d / 2]; return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([p, q]) => [o.x + p * u[0] + q * v[0], o.y + p * u[1] + q * v[1]]); });
+  const fits = q => q.every(([x, y]) => inPoly(x, y, r.poly) && polyDist(x, y, r.poly) >= opt.margin - 0.01) && !r.poly.some(([x, y]) => inPoly(x, y, q)) && !obs.some(o => overlap(o, q, 0.12));
+  const todo = act.filter(m => turn[m.id]), set = act.filter(m => !turn[m.id]).map(quad);
+  for (const m of todo) {
+    const t = turn[m.id]; let hit = null;
+    for (let d = 0; d < 1.65 && !hit; d += 0.1) for (let k = 0; k < (d ? 24 : 1); k++) { const c = turned(r, m, t, m.c[0] + d * Math.sin(k * Math.PI / 12), m.c[1] + d * Math.cos(k * Math.PI / 12)), q = quad(c); if (fits(q) && !set.some(s => overlap(s, q, 0.02))) { hit = c; break; } }
+    Object.assign(m, hit || turned(r, m, t, m.c[0], m.c[1]), { eng: !hit }); set.push(quad(m));
+  }
+  return set;
+}
+
 // ---------- Ertrag ----------
 // Wirkungsgrad relativ zu Normbedingungen (Huld-Modell wie bei PVGIS, Temperaturbeiwert einstellbar)
 export function relEff(g, tm, gamma) {
@@ -329,13 +361,16 @@ export function choose(mods, n) {
 // Rechnet eine Fläche. cfg.pick = von Hand gewählte Plätze, cfg.n = gewünschte Anzahl (leer = voll belegt), cfg.off = alte Abwahlliste.
 // memo merkt sich die Plätze samt Umgebungsschatten, damit der Schieber für die Anzahl sofort reagiert.
 export function simulateRoof(h, w, ri, cfg, opt, memo) {
-  const { pick, n, off, on, ...geo } = cfg, key = JSON.stringify([geo, opt]);
+  const { pick, n, off, on, turn, ...geo } = cfg, key = JSON.stringify([geo, opt]);
   if (!memo || memo.key !== key) { memo = Object.assign(memo || {}, { key, env: false, irr: {} }, layoutRoof(h, ri, geo, opt)); }
   const { quer, rack } = memo, cap = memo.mods.length, irrOf = m => { const k = m.az + '|' + m.tilt, q = memo.irr[k] || (memo.irr[k] = planeIrr(w, m.n)); if (q.ideal === undefined) q.ideal = yieldPlane(w, m.n, null, opt, null, q); return q; };
   const env = () => { if (memo.env) return; moduleSky(h, memo.mods, opt.trees, false); for (const m of memo.mods) m.y = yieldPlane(w, m.n, m.T, opt, null, irrOf(m)); memo.env = true; };
   let ids; if (pick) ids = pick; else if (n != null && n < cap) { env(); ids = choose(memo.mods, n); } else if (off) ids = memo.mods.map(m => m.id).filter(i => !off.includes(i)); else ids = memo.mods.map(m => m.id);
   const use = new Set(ids), mods = memo.mods.map(m => ({ ...m, off: !use.has(m.id) })), act = mods.filter(m => !m.off);
-  if (rack) moduleSky(h, act, opt.trees, true); else if (!memo.env) env(), act.forEach(m => { m.T = memo.mods[m.id].T; });
+  // Einzeln gedrehte Module nur auf flachen Flächen. Freie Plätze, die ein gedrehtes Modul jetzt verdeckt, entfallen
+  const spun = turn && h.roofs[ri].type !== 'haupt' && act.some(m => turn[m.id]);
+  if (spun) { const set = applyTurns(h, ri, act, turn, opt, cfg.ignore); for (const m of mods) if (m.off) m.hide = set.some(q => overlap(q, quad(m), 0)); }
+  if (rack || spun) moduleSky(h, act, opt.trees, true); else if (!memo.env) env(), act.forEach(m => { m.T = memo.mods[m.id].T; });
   const month = new Float64Array(12), prof = new Float64Array(288), hours = new Float32Array(w.n), f = opt.wp / 1000; let ideal = 0, kwh = 0;
   for (const m of mods) {
     if (m.off) { m.y = 0; m.T = null; continue; }
@@ -344,16 +379,17 @@ export function simulateRoof(h, w, ri, cfg, opt, memo) {
   }
   for (let q = 0; q < 12; q++) for (let k = 0; k < 24; k++) prof[q * 24 + k] /= MDAYS[q];
   const cnt = act.length;
-  return { roof: ri, mods, quer, rack, cap, count: cnt, kwp: cnt * f, kwh, cut: 0, spec: cnt ? kwh / (cnt * f) : 0, shade: ideal ? 1 - kwh / ideal : 0, month, prof, hours };
+  return { roof: ri, mods, quer, rack, cap, count: cnt, kwp: cnt * f, kwh, cut: 0, spec: cnt ? kwh / (cnt * f) : 0, shade: ideal ? 1 - kwh / ideal : 0, month, prof, hours, spun: !!spun, eng: act.filter(m => m.eng).length };
 }
 
 // Grenze des Wechselrichters: Stunde für Stunde kappen, was alle eingeschalteten Flächen zusammen darüber liefern
-export function limitAc(w, sims, on, ac) {
+// lost = je Stunde verlorene Energie aus der Speicherrechnung: mit Akku geht weniger verloren, weil er den Überschuss aufnimmt
+export function limitAc(w, sims, on, ac, lost) {
   const sum = new Float32Array(w.n);
   sims.forEach((s, i) => { if (on[i]) for (let k = 0; k < w.n; k++) sum[k] += s.hours[k]; });
   return sims.map((s, i) => {
     const ref = on[i] ? sum : s.hours, month = new Float64Array(12), prof = new Float64Array(288); let kwh = 0;
-    for (let k = 0; k < w.n; k++) { const e = s.hours[k] * (ref[k] > ac ? ac / ref[k] : 1); if (!e) continue; kwh += e; month[w.month[k]] += e; prof[w.month[k] * 24 + w.hour[k]] += e / MDAYS[w.month[k]]; }
+    for (let k = 0; k < w.n; k++) { const e = s.hours[k] * (lost && on[i] ? 1 - lost[k] / (ref[k] || 1) : ref[k] > ac ? ac / ref[k] : 1); if (!e) continue; kwh += e; month[w.month[k]] += e; prof[w.month[k] * 24 + w.hour[k]] += e / MDAYS[w.month[k]]; }
     return { ...s, month, prof, kwh, cut: Math.max(0, s.kwh - kwh), spec: s.kwp ? kwh / s.kwp : 0 };
   });
 }
@@ -390,8 +426,8 @@ export function scanTilts(h, ri, cfg, opt) {
   else for (let t = 0; t <= (cfg.ew ? 45 : opt.ac ? 90 : 60); t += 5) set.add(t);
   return [...set].sort((a, b) => a - b);
 }
-export function scanOne(h, w, ri, cfg, opt, t) {
-  const r = h.roofs[ri], par = r.type === 'haupt' && t === Math.round(r.tilt), raw = simulateRoof(h, w, ri, { ...cfg, pick: null, off: null, tilt: par ? r.tilt : t }, opt), s = opt.ac ? limitAc(w, [raw], [true], opt.ac)[0] : raw;
+export function scanOne(h, w, ri, cfg, opt, t, lost) {
+  const r = h.roofs[ri], par = r.type === 'haupt' && t === Math.round(r.tilt), raw = simulateRoof(h, w, ri, { ...cfg, pick: null, off: null, turn: null, tilt: par ? r.tilt : t }, opt), s = opt.ac ? limitAc(w, [raw], [true], opt.ac, lost && lost(raw))[0] : raw;
   return { tilt: t, par, count: s.count, kwp: s.kwp, kwh: s.kwh, spec: s.spec };
 }
 export const tiltScan = (h, w, ri, cfg, opt) => scanTilts(h, ri, cfg, opt).map(t => scanOne(h, w, ri, cfg, opt, t));

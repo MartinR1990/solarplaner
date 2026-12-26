@@ -46,6 +46,7 @@
     <div class="hud tr"><div class="now">
       <svg id="compass" viewBox="-50 -50 100 100" width="76" height="76" role="img" aria-label="Kompass mit Sonnenrichtung"></svg>
       <div><b id="nowKw">–</b><span id="nowLbl">bei klarem Himmel</span><small id="nowSun"></small><small id="nowSh"></small></div></div></div>
+    <div class="modbox" id="modBox" role="group" aria-label="Gewähltes Modul" hidden></div>
     <div class="dock">
       <button id="play" class="round" aria-label="Tagesverlauf abspielen"><svg viewBox="0 0 20 20" width="18" height="18"><path id="playIcon" d="M6 4l10 6-10 6z" fill="currentColor"/></svg></button>
       <div class="sl"><div class="top"><label for="hour">Uhrzeit</label><output id="hourOut"></output></div><input id="hour" type="range" min="4" max="22" step="0.25"><div class="ends"><span id="rise"></span><span id="set"></span></div></div>
@@ -57,6 +58,7 @@
     <section><div class="seg wide" id="art" role="group" aria-label="Art der Anlage"><button data-a="dach">Dachanlage</button><button data-a="balkon">Balkonkraftwerk</button></div><p class="hint" id="artH" hidden></p></section>
     <section><h2 id="roofsT">Dachflächen</h2><ul id="roofs" class="roofs"></ul></section>
     <section id="edit"></section>
+    <details id="akku" open><summary>Verbrauch und Speicher</summary><div id="akkuBody"></div></details>
     <details id="assume"><summary>Module und Annahmen</summary><div id="assumeBody"></div></details>
     <div class="sum" id="sum"></div>
   </aside>
