@@ -7,13 +7,14 @@ const strip = ({ hours, ...s }) => ({ ...s, mods: s.mods.map(({ T, ...m }) => m)
 // Vollständige Speicherangaben: Leistung aus der Kapazität, Grenzen je nach Art der Anlage
 const full = (use, opt, kwp) => ({ ...use, ac: opt.ac, pow: V.powerOf(use.cap, opt.ac), lim: opt.ac ? undefined : use.limit * kwp });
 // Je Fläche: Plätze und Umgebungsschatten (memo) und die letzten Ergebnisse, damit Hin- und Herschalten sofort geht
+function roof(h, i, cfg, opt) {
+  const { on, ...c } = cfg, key = JSON.stringify([c, opt]), m = h.cache[i]; let s = m.get(key);
+  if (!s) s = E.simulateRoof(h, W, i, { ...c, ignore: opt.ignore }, opt, h.memo[i]);
+  m.delete(key); m.set(key, s); if (m.size > 3) m.delete(m.keys().next().value);
+  return s;
+}
 function sim(h, cfgs, opt, use) {
-  const all = h.roofs.map((r, i) => {
-    const { on, ...c } = cfgs[i], key = JSON.stringify([c, opt]), m = h.cache[i]; let s = m.get(key);
-    if (!s) s = E.simulateRoof(h, W, i, { ...c, ignore: opt.ignore }, opt, h.memo[i]);
-    m.delete(key); m.set(key, s); if (m.size > 3) m.delete(m.keys().next().value);
-    return s;
-  });
+  const all = h.roofs.map((r, i) => roof(h, i, cfgs[i], opt));
   const on = cfgs.map(c => c.on), pv = V.sumHours(W, all, on), load = V.makeLoad(W, use.kwh, use.muster), u = full(use, opt, all.reduce((s, q, i) => s + (on[i] ? q.kwp : 0), 0)), bal = V.balance(W, pv, load, u, true);
   const { lostAt, ...rest } = bal, list = [...new Set([...(opt.ac ? [0, 1, 2, 3, 4, 5, 6] : [0, 3, 5, 7, 10, 13, 16, 20]), use.cap])].sort((a, b) => a - b);
   h.energy = { ...rest, sizes: V.sizes(W, pv, load, u, list) };
@@ -31,6 +32,8 @@ let soft = 0; const ch = new MessageChannel(), turn = []; ch.port1.onmessage = (
 const api = {
   init({ id, raw, weather }) { const h = E.parseHouse(raw); h.cache = h.roofs.map(() => new Map()); h.memo = h.roofs.map(() => ({})); h.gen = 0; H[id] = h; if (!W) W = E.prepareWeather(weather, h.lat, h.lon); return { ghi: W.ghiSum }; },
   sim({ id, cfgs, opt, use, month, hour }) { const h = H[id]; h.gen++; const s = h.last = sim(h, cfgs, opt, use); h.lastAc = opt.ac; return { roofs: s.map(strip), energy: h.energy, live: live(h, cfgs, opt, month, hour, use) }; },
+  // Ein nicht gezeigtes Haus Fläche für Fläche vorrechnen, damit Eingaben dazwischen drankommen
+  async vor({ id, cfgs, opt }) { const h = H[id]; for (let i = 0; i < h.roofs.length; i++) { await pause(); roof(h, i, cfgs[i], opt); } },
   live({ id, cfgs, opt, use, month, hour }) { const h = H[id]; return h.last && h.lastAc === opt.ac ? live(h, cfgs, opt, month, hour, use) : null; },
   map({ id, roof, opt }) { const h = H[id], sky = E.centerSky(h, roof, opt.trees); return { ...E.angleMap(h, W, roof, opt), solid: sky.solid, tree: sky.tree }; },
   // Winkelreihe in kleinen Schritten, damit Schieber dazwischen drankommen. leise: bricht ab, sobald für dieses Haus eine neue Einstellung oder eine neuere Winkelreihe kommt

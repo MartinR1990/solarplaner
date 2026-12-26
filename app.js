@@ -62,12 +62,14 @@ async function start(key) {
   $('lock').hidden = true; $('app').hidden = false;
   scene = new Scene($('gl'), { onRoof: i => pickRoof(i), onModule: clickModule, onCamera: drawCompass });
   buildStatic(); await switchHouse(S.id);
-  for (const h of houses) await loadHouse(h.id).catch(e => console.error(e)); others();
+  for (const h of houses) if (!H[h.id]) { await idle(); await loadHouse(h.id).catch(e => console.error(e)); } others();
 }
 // Die nicht gezeigten Häuser nachrechnen, wenn sich Annahmen oder Art der Anlage geändert haben
 const stamp = id => JSON.stringify([S.cfg[ck(id)], opt(), useArg(id)]);
-let oth = 0;
-async function others() { const n = ++oth; for (const { id } of houses) { if (!H[id] || id === S.id || res[ck(id)]?.stamp === stamp(id)) continue; const k = ck(id), st = stamp(id), arg = simArg(id), r = await rpc('sim', arg); r.stamp = st; r.use = arg.use; res[k] = r; if (n !== oth) return; drawCompare(); } }
+let oth = 0, last = 0;
+// Hintergrundarbeit wartet, solange jemand etwas verstellt
+const idle = async () => { while (busy || performance.now() - last < 700) await new Promise(r => setTimeout(r, 120)); };
+async function others(now) { const n = ++oth; for (const { id } of houses) { if (!H[id] || id === S.id || res[ck(id)]?.stamp === stamp(id)) continue; if (!now) { await idle(); if (n !== oth) return; } const k = ck(id), st = stamp(id), arg = simArg(id); if (!now) { await rpc('vor', arg); if (n !== oth) return; } const r = await rpc('sim', arg); r.stamp = st; r.use = arg.use; res[k] = r; if (n !== oth) return; drawCompare(); } }
 // Himmelsrichtungen, die parallel zu den Dachkanten liegen (zwischen Ost und West)
 function axes(r) { const o = []; r.poly.forEach(([x, y], k) => { const [X, Y] = r.poly[(k + 1) % r.poly.length]; if (Math.hypot(X - x, Y - y) < 2.5) return; for (const s of [90, -90]) { const a = Math.round((Math.atan2(X - x, Y - y) / RAD + s + 720) % 360 / 5) * 5; if (a >= 90 && a <= 270 && !o.includes(a)) o.push(a); } }); return o; }
 const defaults = r => ({ tilt: r.type === 'flach' ? 15 : r.tilt, az: r.type === 'flach' ? axes(r).reduce((a, b) => Math.abs(b - 180) < Math.abs(a - 180) ? b : a, 90) : flat(r) ? Math.round(r.az) : r.az, ew: false, gap: 1.6, orient: 'auto', on: r.type === 'flach' || (r.type === 'haupt' && !!r.on && r.az > 90 && r.az < 270) });
@@ -78,7 +80,7 @@ const simArg = id => ({ id, cfgs: S.cfg[ck(id)], opt: opt(), use: useArg(id), mo
 // ---------- Rechnen: immer nur der neueste Stand ----------
 let busy = false, again = false, slow;
 async function compute() {
-  keep(); if (busy) { again = true; return; } busy = true; const k = ck(), st = stamp(S.id), arg = simArg(S.id);   // r.use: womit gerechnet wurde, die Regler können schon weiter sein
+  keep(); last = performance.now(); if (busy) { again = true; return; } busy = true; const k = ck(), st = stamp(S.id), arg = simArg(S.id);   // r.use: womit gerechnet wurde, die Regler können schon weiter sein
   try { const r = await rpc('sim', arg); r.stamp = st; r.use = arg.use; res[k] = r; if (k === ck()) { drawModules(); drawSide(); drawNow(r.live); drawEval(); } } finally { busy = false; }
   if (again) { again = false; compute(); return; }
   clearTimeout(slow); slow = setTimeout(analyse, 220);
@@ -118,17 +120,17 @@ function buildStatic() {
   const card = (id, title, table = true) => el('article', { class: 'card', id: 'card-' + id }, el('header', {}, el('div', {}, el('h3', {}, title), el('p', { id: 'cap-' + id })), table ? el('div', { class: 'seg small' }, ...['Grafik', 'Tabelle'].map((t, i) => el('button', { 'aria-pressed': !i, onclick: e => { tab[id] = i; [...e.target.parentElement.children].forEach((b, k) => b.setAttribute('aria-pressed', k === i)); $('plot-' + id).hidden = !!i; $('tab-' + id).hidden = !i; } }, t))) : null), el('div', { id: 'plot-' + id, class: 'plot' }), el('div', { id: 'tab-' + id, class: 'tw', hidden: true }));
   $('cards').replaceChildren(card('month', 'Ertrag pro Monat'), card('day', 'Tagesverlauf'), card('heat', 'Welche Ausrichtung ist optimal?', false), card('tilt', 'Ertrag nach Aufstellwinkel'), card('sky', 'Sonnenbahn und Hindernisse', false), card('cmp', 'Alle Häuser', false), el('h2', {}, 'Verbrauch und Speicher'), el('div', { class: 'kpis', id: 'kpis2' }), card('flow', 'Woher kommt der Strom?'), card('soc', 'Wie voll ist der Speicher?'), card('bil', 'Wohin geht der Solarstrom?'), card('size', 'Welche Speichergröße passt?'), card('tips', 'Was bringt die Optimierung?', false), card('roofs', 'Dachflächen im Vergleich', false));
   buildAkku();
-  $('foot').replaceChildren(...SOURCES.map(t => el('p', {}, t)));
   let rt, lw = innerWidth; addEventListener('resize', () => { if (innerWidth === lw) return; lw = innerWidth; clearTimeout(rt); rt = setTimeout(() => { drawEval(); redrawAnalysis(); }, 150); });
   document.addEventListener('pointermove', tip); document.addEventListener('focusin', tip); document.addEventListener('focusout', () => { $('tip').hidden = true; });
 }
-export const SOURCES = ['Gebäude und Gelände: Laserscan, 3D-Gebäudemodell, Oberflächenmodell 2026 und Luftbild vom 29.04.2026, Geobasis NRW (dl-de/zero-2-0). Einstrahlung: EUMETSAT CM SAF SARAH-3 über Open-Meteo, geeicht auf den Deutschen Wetterdienst, Mittel 2016–2025. Temperatur und Wind: ERA5, Copernicus.', 'Die Werte sind eine Planungshilfe. Einzelne Jahre weichen um etwa ± 10 % ab. Nicht geprüft sind Statik, Dachzustand, Brandschutzabstände und Verschaltung: Teilschatten kann bei Reihenschaltung ohne Optimierer mehr kosten als hier berechnet.', 'Verbrauch: Standardlastprofil Haushalt (BDEW H0), Speicher mit rund 90 % Wirkungsgrad, vorausschauendes Laden mit perfekter Wettervorhersage. Gerechnet wird in Stundenschritten. Kurze Verbrauchsspitzen fallen dabei weg, der echte Eigenverbrauch liegt deshalb meist etwas niedriger.'];
+export const sources = h => [`Gebäude und Gelände: Laserscan, 3D-Gebäudemodell, Oberflächenmodell ${h.dom || 2026} und Luftbild vom ${h.photo || '29.04.2026'}, Geobasis NRW (dl-de/zero-2-0). Einstrahlung: EUMETSAT CM SAF SARAH-3 über Open-Meteo, geeicht auf den Deutschen Wetterdienst, Mittel 2016–2025. Temperatur und Wind: ERA5, Copernicus.`, 'Die Werte sind eine Planungshilfe. Einzelne Jahre weichen um etwa ± 10 % ab. Nicht geprüft sind Statik, Dachzustand, Brandschutzabstände und Verschaltung: Teilschatten kann bei Reihenschaltung ohne Optimierer mehr kosten als hier berechnet.', 'Verbrauch: Standardlastprofil Haushalt (BDEW H0), Speicher mit rund 90 % Wirkungsgrad, vorausschauendes Laden mit perfekter Wettervorhersage. Gerechnet wird in Stundenschritten. Kurze Verbrauchsspitzen fallen dabei weg, der echte Eigenverbrauch liegt deshalb meist etwas niedriger.'];
 
 let want;
 async function switchHouse(id) {
+  const side = document.querySelector('.side'); side.classList.toggle('busy', id !== S.id || stale());   // blass, bis die Zahlen zum gewählten Haus gehören
   want = id; for (const b of $('houses').children) b.setAttribute('aria-pressed', b.dataset.h === id);
-  if (!H[id] || !scene.scenes[id]) { $('view').classList.add('busy'); try { await loadHouse(id); if (!scene.scenes[id]) await scene.load(H[id], C.LIGHT.cat); } catch (e) { console.error(e); toast('Das Haus konnte nicht geladen werden. Bitte noch einmal versuchen.', 6000); want = S.id; for (const b of $('houses').children) b.setAttribute('aria-pressed', b.dataset.h === S.id); return; } finally { $('view').classList.remove('busy'); } if (want !== id) return; }
-  S.id = id; msel = null; drawAkku(); scanN++; clearTimeout(slow); scanRes = null; curMap = null; document.title = 'Solarplaner – ' + H[id].title;
+  if (!H[id] || !scene.scenes[id]) { $('view').classList.add('busy'); try { await loadHouse(id); if (!scene.scenes[id]) await scene.load(H[id], C.LIGHT.cat); } catch (e) { console.error(e); toast('Das Haus konnte nicht geladen werden. Bitte noch einmal versuchen.', 6000); want = S.id; side.classList.toggle('busy', stale()); for (const b of $('houses').children) b.setAttribute('aria-pressed', b.dataset.h === S.id); return; } finally { $('view').classList.remove('busy'); } if (want !== id) return; }
+  S.id = id; msel = null; drawAkku(); scanN++; clearTimeout(slow); scanRes = null; curMap = null; document.title = 'Solarplaner – ' + H[id].title; $('foot').replaceChildren(...sources(H[id]).map(t => el('p', {}, t)));
   scene.show(id); time(); await compute();
 }
 function time() {
@@ -147,7 +149,7 @@ function stop() { if (!playing) return; cancelAnimationFrame(playing); playing =
 // Anzahl: ohne Vorgabe voll belegt, mit Vorgabe sucht der Rechenkern die besten Plätze, ein Klick in 3D legt die Plätze von Hand fest
 function clearPick(c) { delete c.pick; delete c.off; }
 // Eine ausgeschaltete Fläche zählt überall als 0 Module: im Regler, in der Liste und in der Summe
-const cap = i => res[ck()].roofs[i].cap, countOf = i => { const c = cfgs()[i], s = res[ck()].roofs[i]; return !c.on ? 0 : c.pick ? c.pick.length : c.off ? s.count : Math.min(c.n ?? s.cap, s.cap); };
+const cap = i => res[ck()]?.roofs[i].cap ?? 0, countOf = i => { const c = cfgs()[i], s = res[ck()]?.roofs[i]; return !c.on || !s ? 0 : c.pick ? c.pick.length : c.off ? s.count : Math.min(c.n ?? s.cap, s.cap); };
 // Kurz nach einem Wechsel zeigt die Seitenleiste noch die vorige Planung. Bis sie neu gezeichnet ist, zählt keine Eingabe
 let drawn = ''; const stale = () => drawn !== ck();
 function setOn(i, on) { if (stale()) return; const c = cfgs()[i]; c.on = on; if (on && (c.n === 0 || c.pick && !c.pick.length)) { clearPick(c); c.n = balkon() ? BALKON.n : null; } S.sel[ck()] = i; msel = null; compute(); }
@@ -235,7 +237,7 @@ function drawCompass(h) {
 }
 function drawNow(l) { const s = scene.sunNow; $('nowKw').textContent = power(l.kw); $('nowSun').textContent = s.el > 0 ? `Sonne ${nf(s.el)}° hoch, ${compassName(s.az)}` : 'Sonne ist untergegangen'; $('nowSh').textContent = l.max > 0.05 ? `${nf(l.shade * 100)} % der Module im Schatten` : ' '; }
 function drawSide() {
-  const r = res[ck()], h = house(), cs = cfgs(), i = sel(); if (!r) return; drawn = ck();
+  const r = res[ck()], h = house(), cs = cfgs(), i = sel(); if (!r) return; drawn = ck(); document.querySelector('.side').classList.remove('busy');
   $('roofs').replaceChildren(...h.roofs.map((q, k) => { const s = r.roofs[k]; return el('li', { class: (k === i ? 'sel ' : '') + (cs[k].on ? '' : 'off') }, el('button', { class: 'pick', onclick: () => pickRoof(k), 'aria-current': k === i }, el('span', { class: 'dot', style: `background:${C.LIGHT.cat[k]}` }), el('span', { class: 'nm' }, q.name), el('span', { class: 'val' }, cs[k].on ? nf(s.kwh) + ' kWh' : 'aus'), el('small', {}, el('span', {}, `${nf(q.tilt)}° ${compassName(q.az)}`.replace(/^[01]° .*/, 'flach')), el('span', {}, `${cs[k].on ? mods(s.count) : s.cap ? 'Platz für ' + s.cap : 'kein Platz'}${s.cap ? `, ${nf(s.spec)} kWh/kWp` : ''}`))), el('label', { class: 'sw' }, el('input', { type: 'checkbox', checked: cs[k].on, 'aria-label': q.name + ' belegen', onchange: e => setOn(k, e.target.checked) }), el('i'))); }));
   drawEdit(); drawMod(); drawAkkuOut();
   const t = total(S.id), wp = Math.round(t.kwp * 1000), over = wp > BALKON.wp; $('artH').className = over ? 'hint err' : 'hint'; $('artH').textContent = over ? `${nf(wp)} Wp sind zu viel für ein Balkonkraftwerk. Erlaubt sind ${nf(BALKON.wp)} Wp, das sind ${mods(Math.floor(BALKON.wp / S.wp))} mit ${S.wp} Wp.` : `Der Wechselrichter gibt höchstens 800 W ab, die Module dürfen zusammen ${nf(BALKON.wp)} Wp haben. Alle eingeschalteten Flächen zählen zusammen.`;
@@ -342,8 +344,8 @@ function tip(e) {
 async function pdf() {
   const b = $('pdf'); b.disabled = true; b.textContent = 'Bericht wird erstellt …';
   try {
-    await others(); const id = S.id, i = sel(); for (let k = 0; k < H[id].roofs.length; k++) await mapOf(id, k); const scan = await rpc('scan', { id, roof: i, cfg: cfgs()[i], opt: opt(), use: useArg(id) });
-    const { report } = await import('./report.js'); const name = await report({ S, h: H[id], r: res[ck(id)], cfg: cfgs(), balkon: balkon(), energy: res[ck(id)].energy, day: dayOf(res[ck(id)].energy, S.month), use: res[ck(id)].use, muster: MUSTER[useOf(id).muster].name.toLowerCase(), BIL, size, mods, t: total(id), sel: i, map: await mapOf(id, i), scan, rows: roofRows(id), cmp: compareRows(), CMP, avg: avgDay(id, S.month), scene, sources: SOURCES, compassName, clock, flat }); toast(name + ' wurde gespeichert.');
+    await others(true); const id = S.id, i = sel(); for (let k = 0; k < H[id].roofs.length; k++) await mapOf(id, k); const scan = await rpc('scan', { id, roof: i, cfg: cfgs()[i], opt: opt(), use: useArg(id) });
+    const { report } = await import('./report.js'); const name = await report({ S, h: H[id], r: res[ck(id)], cfg: cfgs(), balkon: balkon(), energy: res[ck(id)].energy, day: dayOf(res[ck(id)].energy, S.month), use: res[ck(id)].use, muster: MUSTER[useOf(id).muster].name.toLowerCase(), BIL, size, mods, t: total(id), sel: i, map: await mapOf(id, i), scan, rows: roofRows(id), cmp: compareRows(), CMP, avg: avgDay(id, S.month), scene, sources: sources(H[id]), compassName, clock, flat }); toast(name + ' wurde gespeichert.');
   } catch (e) { console.error(e); toast('Der Bericht konnte nicht erstellt werden: ' + e.message, 7000); } finally { b.disabled = false; b.textContent = 'Als PDF speichern'; }
 }
 boot();

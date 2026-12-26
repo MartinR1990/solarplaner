@@ -53,13 +53,17 @@ export class Scene {
     soup(h.nroof, mWide, h.R); soup(h.nwall, wall, 1); soup(h.owall, own, 1);
     // eigene Dachflächen
     const edge = new THREE.MeshLambertMaterial({ color: 0x4a4744, side: THREE.DoubleSide }), mRoof = new THREE.MeshLambertMaterial({ map: near, side: THREE.DoubleSide });
-    h.roofs.forEach((r, i) => {
+    const roofMesh = r => {
       const tri = THREE.ShapeUtils.triangulateShape(r.poly.map(p => new THREE.Vector2(...p)), []), pos = [], uv = [], sd = [];
       for (const t of tri) for (const k of t) { const [x, y] = r.poly[k]; pos.push(x, planeZ(r, x, y), -y); uv.push((x + h.nearR) / (2 * h.nearR), (y + h.nearR) / (2 * h.nearR)); }
       const b = new THREE.BufferGeometry(); b.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); b.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); b.computeVertexNormals();
-      const m = new THREE.Mesh(b, mRoof); m.castShadow = m.receiveShadow = true; m.userData.roof = i; g.add(m);
+      const m = new THREE.Mesh(b, mRoof); m.castShadow = m.receiveShadow = true; g.add(m);
       r.poly.forEach(([x, y], k) => { const [X, Y] = r.poly[(k + 1) % r.poly.length], a = planeZ(r, x, y), c = planeZ(r, X, Y), d = 0.16; sd.push(x, a, -y, x, a - d, -y, X, c - d, -Y, x, a, -y, X, c - d, -Y, X, c, -Y); });
-      const sb = new THREE.BufferGeometry(); sb.setAttribute('position', new THREE.Float32BufferAttribute(sd, 3)); sb.computeVertexNormals(); g.add(new THREE.Mesh(sb, edge));
+      const sb = new THREE.BufferGeometry(); sb.setAttribute('position', new THREE.Float32BufferAttribute(sd, 3)); sb.computeVertexNormals(); g.add(new THREE.Mesh(sb, edge)); return m;
+    };
+    (h.extra || []).forEach(roofMesh);
+    h.roofs.forEach((r, i) => {
+      const m = roofMesh(r); m.userData.roof = i;
       const pts = [...r.poly, r.poly[0]].map(([x, y]) => P(x, y, planeZ(r, x, y) + 0.09)), curve = new THREE.CurvePath(); for (let k = 0; k < pts.length - 1; k++) curve.add(new THREE.LineCurve3(pts[k], pts[k + 1]));
       const out = new THREE.Mesh(new THREE.TubeGeometry(curve, pts.length * 24, 0.075, 5, false), new THREE.MeshBasicMaterial({ color: colors[i] })); out.visible = false; g.add(out);
       s.roofs.push({ mesh: m, out });

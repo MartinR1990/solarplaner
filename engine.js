@@ -62,11 +62,13 @@ export const planeZ = (r, x, y) => r.plane[0] * x + r.plane[1] * y + r.plane[2];
 const OWN = 340, OWN_C = 0.1, OWN_R = 17;
 function prepareHouse(h) {
   h.own = new Uint8Array(OWN * OWN); h.ownTop = new Float32Array(OWN * OWN);
+  const all = [...h.roofs, ...(h.extra || [])].map(r => { const X = r.poly.map(p => p[0]), Y = r.poly.map(p => p[1]); return { plane: r.plane, poly: r.poly, x0: Math.min(...X) - 0.7, x1: Math.max(...X) + 0.7, y0: Math.min(...Y) - 0.7, y1: Math.max(...Y) + 0.7 }; });   // extra = kleine Dachteile: werfen Schatten, sind aber nicht belegbar
   const chim = h.obstacles.filter(o => o.kind === 'Kamin').map(o => ({ ...o, top: planeZ(h.roofs[o.roof], o.x, o.y) + o.h }));
   for (let i = 0; i < OWN; i++) for (let j = 0; j < OWN; j++) {
     const x = -OWN_R + (j + 0.5) * OWN_C, y = OWN_R - (i + 0.5) * OWN_C;
     let best = 0, top = -99, near = false;
-    h.roofs.forEach((r, k) => {
+    all.forEach((r, k) => {
+      if (x < r.x0 || x > r.x1 || y < r.y0 || y > r.y1) return;
       if (inPoly(x, y, r.poly)) { const z = planeZ(r, x, y); if (z > top) { top = z; best = k + 1; } }
       else if (!near && polyDist(x, y, r.poly) < 0.7) near = true;
     });
@@ -399,6 +401,12 @@ export function centerSky(h, ri, trees) {
   const r = h.roofs[ri]; let A = 0, x = 0, y = 0;
   r.poly.forEach(([a, b], i) => { const [c, d] = r.poly[(i + 1) % r.poly.length], k = a * d - c * b; A += k; x += (a + c) * k; y += (b + d) * k; });
   x /= 3 * A; y /= 3 * A;
+  // Bei verwinkelten Flächen liegt der Schwerpunkt daneben oder unter einem Quergiebel: dann die Stelle mit dem größten Randabstand
+  const here = (a, b) => h.own[((OWN_R - b) / OWN_C | 0) * OWN + ((a + OWN_R) / OWN_C | 0)] === ri + 1;
+  if (!here(x, y)) {
+    const X = r.poly.map(p => p[0]), Y = r.poly.map(p => p[1]); let best = 0;
+    for (let a = Math.min(...X); a < Math.max(...X); a += 0.2) for (let b = Math.min(...Y); b < Math.max(...Y); b += 0.2) if (here(a, b)) { const d = polyDist(a, b, r.poly); if (d > best) { best = d; x = a; y = b; } }
+  }
   const m = { c: [x, y, planeZ(r, x, y) + 0.15], u: [1, 0, 0], v: [0, 1, 0], n: [0, 0, 1], hw: 0.5, hh: 0, roof: ri };
   moduleSky(h, [m], trees, false);
   const solid = new Float32Array(AZ_N), path = new Float32Array(AZ_N * EL_N), tree = new Float32Array(AZ_N);
