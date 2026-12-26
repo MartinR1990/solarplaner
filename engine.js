@@ -59,8 +59,9 @@ function polyDist(x, y, p) {
 export const planeZ = (r, x, y) => r.plane[0] * x + r.plane[1] * y + r.plane[2];
 
 // Eigenes Haus als feines 10-cm-Raster: welche Dachfläche liegt wo, wo steht ein Kamin
-const OWN = 340, OWN_C = 0.1, OWN_R = 17;
+const OWN_C = 0.1;                             // Halbe Kantenlänge mindestens 17 m, bei weiter entfernten Flächen (Carport) mehr
 function prepareHouse(h) {
+  const OWN_R = h.ownR = Math.max(17, Math.ceil(Math.max(...[...h.roofs, ...(h.extra || [])].flatMap(r => r.poly.flat().map(Math.abs))) + 0.7)), OWN = h.ownN = OWN_R * 20;
   h.own = new Uint8Array(OWN * OWN); h.ownTop = new Float32Array(OWN * OWN);
   const all = [...h.roofs, ...(h.extra || [])].map(r => { const X = r.poly.map(p => p[0]), Y = r.poly.map(p => p[1]); return { plane: r.plane, poly: r.poly, x0: Math.min(...X) - 0.7, x1: Math.max(...X) + 0.7, y0: Math.min(...Y) - 0.7, y1: Math.max(...Y) + 0.7 }; });   // extra = kleine Dachteile: werfen Schatten, sind aber nicht belegbar
   const chim = h.obstacles.filter(o => o.kind === 'Kamin').map(o => ({ ...o, top: planeZ(h.roofs[o.roof], o.x, o.y) + o.h }));
@@ -148,7 +149,7 @@ const LEAF_N = LEAF_K.length;
 
 // Tastet von einem Punkt aus alle Richtungen ab. solid[a] = Tangens der höchsten festen Kante, path = Weg durch Laub je Himmelsfeld.
 export function marchSky(h, x0, y0, z0, ownRoof, trees, solid, path) {
-  const n = h.n, R = h.R, c = h.cell, G = h.ground, H = h.height, K = h.cls;
+  const n = h.n, R = h.R, c = h.cell, G = h.ground, H = h.height, K = h.cls, OWN = h.ownN, OWN_R = h.ownR;
   path.fill(0);
   for (let a = 0; a < AZ_N; a++) {
     const [dx, dy] = DIRS[a], off = a * EL_N;
@@ -402,7 +403,7 @@ export function centerSky(h, ri, trees) {
   r.poly.forEach(([a, b], i) => { const [c, d] = r.poly[(i + 1) % r.poly.length], k = a * d - c * b; A += k; x += (a + c) * k; y += (b + d) * k; });
   x /= 3 * A; y /= 3 * A;
   // Bei verwinkelten Flächen liegt der Schwerpunkt daneben oder unter einem Quergiebel: dann die Stelle mit dem größten Randabstand
-  const here = (a, b) => h.own[((OWN_R - b) / OWN_C | 0) * OWN + ((a + OWN_R) / OWN_C | 0)] === ri + 1;
+  const here = (a, b) => h.own[((h.ownR - b) / OWN_C | 0) * h.ownN + ((a + h.ownR) / OWN_C | 0)] === ri + 1;
   if (!here(x, y)) {
     const X = r.poly.map(p => p[0]), Y = r.poly.map(p => p[1]); let best = 0;
     for (let a = Math.min(...X); a < Math.max(...X); a += 0.2) for (let b = Math.min(...Y); b < Math.max(...Y); b += 0.2) if (here(a, b)) { const d = polyDist(a, b, r.poly); if (d > best) { best = d; x = a; y = b; } }

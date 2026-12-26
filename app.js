@@ -54,7 +54,8 @@ async function start(key) {
     // Jedes Haus wird einmal geholt: das gezeigte zuerst, die anderen danach im Hintergrund
     loadHouse = id => loading[id] ||= (async () => {
       const [w, raw] = await Promise.all([weather, get(houses.find(h => h.id === id).file).then(gunzip)]), h = parseHouse(raw); await rpc('init', { id, raw: raw.slice(0), weather: w });
-      for (const art of ['', '#b']) if (S.cfg[id + art]?.length !== h.roofs.length) S.cfg[id + art] = art ? balkonDefaults(h) : h.roofs.map(defaults);
+      // Neue Flächen kommen hinten dazu, die gespeicherte Planung der anderen bleibt
+      for (const art of ['', '#b']) { const d = art ? balkonDefaults(h) : h.roofs.map(defaults), c = S.cfg[id + art]; S.cfg[id + art] = c?.length <= d.length ? [...c, ...d.slice(c.length)] : d; }
       for (const k of [id, id + '#b']) if (S.sel[k] == null) S.sel[k] = Math.max(0, S.cfg[k].findIndex(c => c.on)); H[id] = h;
     })().catch(e => { delete loading[id]; throw e; });
     await loadHouse(S.id);
@@ -154,7 +155,7 @@ const cap = i => res[ck()]?.roofs[i].cap ?? 0, countOf = i => { const c = cfgs()
 let drawn = ''; const stale = () => drawn !== ck();
 function setOn(i, on) { if (stale()) return; const c = cfgs()[i]; c.on = on; if (on && (c.n === 0 || c.pick && !c.pick.length)) { clearPick(c); c.n = balkon() ? BALKON.n : null; } S.sel[ck()] = i; msel = null; compute(); }
 function setCount(i, v) { if (stale()) return; const c = cfgs()[i]; v = Math.max(0, Math.min(cap(i), v)); clearPick(c); if (!v) return setOn(i, false); c.on = true; c.n = v >= cap(i) && !balkon() ? null : v; msel = null; compute(); }
-function pickRoof(i) { if (stale()) return; S.sel[ck()] = i; msel = null; drawMod(); keep(); drawSide(); drawModules(); redrawAnalysis(); clearTimeout(slow); slow = setTimeout(analyse, 60); }
+function pickRoof(i) { if (stale()) return; S.sel[ck()] = i; msel = null; scene.reveal(i); drawMod(); keep(); drawSide(); drawModules(); redrawAnalysis(); clearTimeout(slow); slow = setTimeout(analyse, 60); }
 const chosen = i => { const c = cfgs()[i]; return c.pick || res[ck()].roofs[i].mods.filter(q => !q.off).map(q => q.id); };
 function setPick(i, p) { const c = cfgs()[i]; clearPick(c); if (!p.length) return setOn(i, false); c.pick = p; c.n = p.length; if (c.n === cap(i) && !balkon()) { delete c.pick; c.n = null; } S.sel[ck()] = i; compute(); }
 // Klick in 3D: freier Platz bekommt ein Modul. Auf flachen Flächen öffnet ein Modul seine Einstellungen, auf dem Schrägdach verschwindet es

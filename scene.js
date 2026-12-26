@@ -81,7 +81,8 @@ export class Scene {
   }
 
   show(id) { const o = this.cur; if (o && o !== this.scenes[id]) { o.sun.shadow.map?.dispose(); o.sun.shadow.map = null; }   // Schattenkarte des ausgeblendeten Hauses freigeben
-    this.cur = this.scenes[id]; this.dirty = true; if (!this.placed) { this.view('3d', true); this.placed = true; } }
+    const alt = this.mid(); this.cur = this.scenes[id]; const d = this.mid().sub(alt); if (this.pan) d.sub(this.pan); this.pan = null; if (this.placed) for (const v of [this.cam.position, this.ctl.target, ...(this.anim ? [this.anim.a, this.anim.b, this.anim.p, this.anim.t] : [])]) v.add(d);
+    this.dirty = true; if (!this.placed) { this.view('3d', true); this.placed = true; } }
 
   leaf(state, trees) {
     const s = this.cur, k = trees ? state : -2; if (s.leaf === k) return; s.leaf = k;
@@ -144,9 +145,20 @@ export class Scene {
     const p = (s.pick || []).find(q => q[0] === hit.object); if (p) { const o = p[1][hit.instanceId]; this.cb.onModule(o.i, o.m.id, !o.m.off); } else this.cb.onRoof(hit.object.userData.roof);
   }
 
+  // Blickmittelpunkt: das Haus, bei weit entfernten Flächen (Carport) auf breiten Bildschirmen etwas in deren Richtung gerückt
+  mid() {
+    const t = new THREE.Vector3(1, 4.5, 0), h = this.cur?.h; if (!h || h.ownR < 20 || this.cam.aspect < 1) return t;
+    const q = k => { const v = h.roofs.flatMap(r => r.poly.map(p => p[k])); return Math.max(0, Math.max(...v) - 17) + Math.min(0, Math.min(...v) + 17); }; t.x += q(0) * 0.6; t.z -= q(1) * 0.6; return t;
+  }
+  // Schwenkt zu einer Fläche, wenn ihre Mitte nicht im Bild ist
+  reveal(i) {
+    const r = this.cur.h.roofs[i], n = r.poly.length, x = r.poly.reduce((s, p) => s + p[0], 0) / n, y = r.poly.reduce((s, p) => s + p[1], 0) / n, c = P(x, y, planeZ(r, x, y)), q = c.clone().project(this.cam);
+    if (Math.abs(q.x) < 0.9 && q.y > -0.7 && q.y < 0.9 && q.z < 1) return;
+    const d = c.clone().sub(this.ctl.target); this.pan = (this.pan || new THREE.Vector3()).add(d); this.follow = false; this.anim = { p: this.cam.position.clone().add(d), t: c, k: 0, a: this.cam.position.clone(), b: this.ctl.target.clone(), v: '3d' }; this.dirty = true;
+  }
   view(v, now, keep) {
-    const t = new THREE.Vector3(1, 4.5, 0); let p;
-    if (v === 'oben') p = new THREE.Vector3(1, 74, 0.05); else if (v === 'sonne') { const q = this.sunNow; if (!q || q.el < 1) return; p = P(q.x, q.y, q.z).multiplyScalar(62).add(t); } else p = new THREE.Vector3(19, 35, 40);
+    const t = this.mid(); let p; this.pan = null;
+    if (v === 'oben') p = new THREE.Vector3(t.x, 74, t.z + 0.05); else if (v === 'sonne') { const q = this.sunNow; if (!q || q.el < 1) return; p = P(q.x, q.y, q.z).multiplyScalar(62).add(t); } else p = new THREE.Vector3(18, 30.5, 40).add(t);
     this.anim = now ? null : { p, t, k: 0, a: this.cam.position.clone(), b: this.ctl.target.clone(), v };
     if (now) { this.cam.position.copy(p); this.ctl.target.copy(t); this.ctl.update(); }
     this.follow = v === 'sonne'; if (keep) this.follow = true; this.dirty = true;
