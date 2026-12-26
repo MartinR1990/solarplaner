@@ -1,8 +1,14 @@
 # Solarplaner
 
-Planungstool für Photovoltaik auf dem eigenen Dach: 3D-Ansicht mit echtem Schattenwurf, Regler für Uhrzeit, Monat und Aufstellwinkel, Auswertung als Grafik, Tabelle und PDF.
+Planungstool für Photovoltaik auf dem eigenen Dach: 3D-Ansicht mit echtem Schattenwurf, Regler für Uhrzeit, Monat, Aufstellwinkel und Anzahl der Module, Auswertung als Grafik, Tabelle und PDF.
 
 Die Hausdaten im Ordner `daten/` sind verschlüsselt (AES-256-GCM, Schlüssel aus dem Passwort mit PBKDF2). Ohne Passwort lässt sich das Tool öffnen, aber es zeigt nichts an. Entschlüsselt wird nur im Browser.
+
+## Dachanlage oder Balkonkraftwerk
+
+Jedes Haus hat zwei getrennte Planungen. Bei der Dachanlage ist jede Fläche zunächst voll belegt. Mit weniger Modulen sucht das Tool die besten zusammenhängenden Plätze, ein Klick in der 3D-Ansicht ändert sie von Hand.
+
+Beim Balkonkraftwerk begrenzt der Wechselrichter die Leistung in jeder Stunde auf 800 W. Über 2.000 Wp Modulleistung erscheint ein Hinweis. Module an Wand oder Geländer rechnet das Tool noch nicht.
 
 ## So wird gerechnet
 

@@ -4,6 +4,7 @@ export const saved = () => st('readonly', s => s.get('key')).catch(() => null);
 export const save = k => st('readwrite', s => s.put(k, 'key')).catch(() => null);
 export const forget = () => st('readwrite', s => s.delete('key')).catch(() => null);
 const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+export const bytes = s => b64(s).buffer;
 export async function derive(pw, info) {
   const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw.trim().toLowerCase()), 'PBKDF2', false, ['deriveKey']);
   return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: b64(info.salt), iterations: info.iter }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);

@@ -18,7 +18,9 @@ export const DEFAULTS = {
   gamma: -0.0035,                      // Temperaturbeiwert je °C
   margin: 0.25,                        // Randabstand (m)
   trees: true,
+  ac: 0,                               // Grenze des Wechselrichters in kW, 0 = keine
 };
+export const BALKON = { ac: 0.8, wp: 2000, n: 2 };   // Steckersolar: 800 W am Wechselrichter, 2.000 Wp Module
 
 // ---------- Datenpaket ----------
 export async function gunzip(buf) {
@@ -259,14 +261,14 @@ export function layoutRoof(h, ri, cfg, opt) {
       if (list.length < dense.length * 0.9) list = dense;
       // Bei gleicher Anzahl gewinnt Hochformat und die Lage möglichst weit oben am Dach (weniger Schatten)
       const score = list.length - q * 0.4 + (list.length ? list.reduce((s, m) => s + m[1], 0) / list.length : 0) * 0.02;
-      if (!best || score > best.score) best = { score, list, W, L, rise, q };
+      if (!best || score > best.score) best = { score, list, W, L, rise, q, pitch: ew ? cyc / 2 : pitch };
     }
   }
   const mods = best.list.map(([u, v, row, col], i) => {
     const flip = ew && row % 2 === 1, az = (frameAz + (flip ? 180 : 0)) % 360, n = normalOf(tilt, az);
     const D = [Math.sin(az * RAD), Math.cos(az * RAD)], U = [D[1], -D[0], 0], Vv = [-D[0] * Math.cos(tilt * RAD), -D[1] * Math.cos(tilt * RAD), Math.sin(tilt * RAD)];
     const c = back(u, v), lift = 0.12 + (rack ? best.rise / 2 : 0), up = normalOf(roofTilt, frameAz);
-    return { id: i, roof: ri, row, col, c: c.map((q, k) => q + up[k] * lift), u: U, v: Vv, n, hw: best.W / 2, hh: best.L / 2, az, tilt };
+    return { id: i, roof: ri, row, col, p: [u / (best.W + 0.02), v / best.pitch], c: c.map((q, k) => q + up[k] * lift), u: U, v: Vv, n, hw: best.W / 2, hh: best.L / 2, az, tilt };
   });
   return { mods, quer: !!best.q, rack };
 }
@@ -300,25 +302,60 @@ export function yieldPlane(w, n, T, opt, sink, irr) {
     if (g < 1) continue;
     const e = g / 1000 * relEff(g, w.ta[i] + g / (26.9 + 6.2 * w.ws[i] * 0.6), opt.gamma) * pr;
     sum += e;
-    if (sink) { sink.month[w.month[i]] += e * sink.f; sink.prof[w.month[i] * 24 + w.hour[i]] += e * sink.f; }
+    if (sink) { sink.month[w.month[i]] += e * sink.f; sink.prof[w.month[i] * 24 + w.hour[i]] += e * sink.f; sink.hours[i] += e * sink.f; }
   }
   return sum;
 }
 
-export function simulateRoof(h, w, ri, cfg, opt, off = []) {
-  const { mods, quer, rack } = layoutRoof(h, ri, cfg, opt), skip = new Set(off);
-  moduleSky(h, mods.filter(m => !skip.has(m.id)), opt.trees, rack);
-  const month = new Float64Array(12), prof = new Float64Array(288), kwp1 = opt.wp / 1000, cache = {};
-  let ideal = 0, kwh = 0, cnt = 0;
+// Sucht die n besten Plätze, die zugleich einen zusammenhängenden Block bilden. y = Ertrag je Modul, p = Lage in Modulbreiten und Reihen
+export function choose(mods, n) {
+  if (n >= mods.length) return mods.map(m => m.id);
+  if (n <= 0) return [];
+  const top = Math.max(...mods.map(m => m.y)) || 1, d = (a, b) => Math.hypot(a.p[0] - b.p[0], (a.p[1] - b.p[1]) * 1.4);
+  let best = null;
+  for (const seed of mods) {
+    const set = [seed], near = mods.map(m => d(m, seed)); let cu = seed.p[0], cv = seed.p[1], val = seed.y / top;
+    while (set.length < n) {
+      let k = -1, bv = -1e9;
+      mods.forEach((m, i) => { if (set.includes(m)) return; const v = m.y / top - 0.05 * Math.max(0, near[i] - 1) - 0.004 * Math.hypot(m.p[0] - cu, (m.p[1] - cv) * 1.4); if (v > bv) { bv = v; k = i; } });
+      const m = mods[k]; set.push(m); val += bv; cu += (m.p[0] - cu) / set.length; cv += (m.p[1] - cv) / set.length;
+      mods.forEach((o, i) => { near[i] = Math.min(near[i], d(o, m)); });
+    }
+    if (!best || val > best.val + 1e-9) best = { val, set };
+  }
+  return best.set.map(m => m.id);
+}
+
+// Rechnet eine Fläche. cfg.pick = von Hand gewählte Plätze, cfg.n = gewünschte Anzahl (leer = voll belegt), cfg.off = alte Abwahlliste.
+// memo merkt sich die Plätze samt Umgebungsschatten, damit der Schieber für die Anzahl sofort reagiert.
+export function simulateRoof(h, w, ri, cfg, opt, memo) {
+  const { pick, n, off, on, ...geo } = cfg, key = JSON.stringify([geo, opt]);
+  if (!memo || memo.key !== key) { memo = Object.assign(memo || {}, { key, env: false, irr: {} }, layoutRoof(h, ri, geo, opt)); }
+  const { quer, rack } = memo, cap = memo.mods.length, irrOf = m => { const k = m.az + '|' + m.tilt, q = memo.irr[k] || (memo.irr[k] = planeIrr(w, m.n)); if (q.ideal === undefined) q.ideal = yieldPlane(w, m.n, null, opt, null, q); return q; };
+  const env = () => { if (memo.env) return; moduleSky(h, memo.mods, opt.trees, false); for (const m of memo.mods) m.y = yieldPlane(w, m.n, m.T, opt, null, irrOf(m)); memo.env = true; };
+  let ids; if (pick) ids = pick; else if (n != null && n < cap) { env(); ids = choose(memo.mods, n); } else if (off) ids = memo.mods.map(m => m.id).filter(i => !off.includes(i)); else ids = memo.mods.map(m => m.id);
+  const use = new Set(ids), mods = memo.mods.map(m => ({ ...m, off: !use.has(m.id) })), act = mods.filter(m => !m.off);
+  if (rack) moduleSky(h, act, opt.trees, true); else if (!memo.env) env(), act.forEach(m => { m.T = memo.mods[m.id].T; });
+  const month = new Float64Array(12), prof = new Float64Array(288), hours = new Float32Array(w.n), f = opt.wp / 1000; let ideal = 0, kwh = 0;
   for (const m of mods) {
-    if (skip.has(m.id)) { m.off = true; m.y = 0; continue; }
-    const key = m.az + '|' + m.tilt, irr = cache[key] || (cache[key] = planeIrr(w, m.n));
-    if (irr.ideal === undefined) irr.ideal = yieldPlane(w, m.n, null, opt, null, irr);
-    m.y = yieldPlane(w, m.n, m.T, opt, { month, prof, f: kwp1 }, irr); m.loss = 1 - m.y / irr.ideal;
-    ideal += irr.ideal * kwp1; kwh += m.y * kwp1; cnt++;
+    if (m.off) { m.y = 0; m.T = null; continue; }
+    const irr = irrOf(m); m.y = yieldPlane(w, m.n, m.T, opt, { month, prof, hours, f }, irr); m.loss = 1 - m.y / irr.ideal;
+    ideal += irr.ideal * f; kwh += m.y * f;
   }
   for (let q = 0; q < 12; q++) for (let k = 0; k < 24; k++) prof[q * 24 + k] /= MDAYS[q];
-  return { roof: ri, mods, quer, rack, count: cnt, kwp: cnt * kwp1, kwh, spec: cnt ? kwh / (cnt * kwp1) : 0, shade: ideal ? 1 - kwh / ideal : 0, month, prof };
+  const cnt = act.length;
+  return { roof: ri, mods, quer, rack, cap, count: cnt, kwp: cnt * f, kwh, cut: 0, spec: cnt ? kwh / (cnt * f) : 0, shade: ideal ? 1 - kwh / ideal : 0, month, prof, hours };
+}
+
+// Grenze des Wechselrichters: Stunde für Stunde kappen, was alle eingeschalteten Flächen zusammen darüber liefern
+export function limitAc(w, sims, on, ac) {
+  const sum = new Float32Array(w.n);
+  sims.forEach((s, i) => { if (on[i]) for (let k = 0; k < w.n; k++) sum[k] += s.hours[k]; });
+  return sims.map((s, i) => {
+    const ref = on[i] ? sum : s.hours, month = new Float64Array(12), prof = new Float64Array(288); let kwh = 0;
+    for (let k = 0; k < w.n; k++) { const e = s.hours[k] * (ref[k] > ac ? ac / ref[k] : 1); if (!e) continue; kwh += e; month[w.month[k]] += e; prof[w.month[k] * 24 + w.hour[k]] += e / MDAYS[w.month[k]]; }
+    return { ...s, month, prof, kwh, cut: Math.max(0, s.kwh - kwh), spec: s.kwp ? kwh / s.kwp : 0 };
+  });
 }
 
 // Himmelstabelle für die Dachmitte (Horizontbild und Winkelkarte)
@@ -347,15 +384,17 @@ export function angleMap(h, w, ri, opt) {
 }
 
 // Ertrag über den Aufstellwinkel, jeweils mit neuer Belegung
-export function tiltScan(h, w, ri, cfg, opt) {
+export function scanTilts(h, ri, cfg, opt) {
   const r = h.roofs[ri], set = new Set();
-  if (r.type === 'haupt') { for (let t = Math.max(0, Math.ceil(r.tilt / 5) * 5 - 20); t <= Math.min(80, r.tilt + 25); t += 5) set.add(t); set.add(Math.round(r.tilt)); }
-  else for (let t = 0; t <= 60; t += 5) set.add(t);
-  return [...set].sort((a, b) => a - b).map(t => {
-    const par = r.type === 'haupt' && t === Math.round(r.tilt), s = simulateRoof(h, w, ri, { ...cfg, tilt: par ? r.tilt : t }, opt);
-    return { tilt: t, par, count: s.count, kwp: s.kwp, kwh: s.kwh, spec: s.spec };
-  });
+  if (r.type === 'haupt') { for (let t = Math.max(0, Math.ceil(r.tilt / 5) * 5 - 20); t <= Math.min(90, r.tilt + 25); t += 5) set.add(t); set.add(Math.round(r.tilt)); }
+  else for (let t = 0; t <= (cfg.ew ? 45 : opt.ac ? 90 : 60); t += 5) set.add(t);
+  return [...set].sort((a, b) => a - b);
 }
+export function scanOne(h, w, ri, cfg, opt, t) {
+  const r = h.roofs[ri], par = r.type === 'haupt' && t === Math.round(r.tilt), raw = simulateRoof(h, w, ri, { ...cfg, pick: null, off: null, tilt: par ? r.tilt : t }, opt), s = opt.ac ? limitAc(w, [raw], [true], opt.ac)[0] : raw;
+  return { tilt: t, par, count: s.count, kwp: s.kwp, kwh: s.kwh, spec: s.spec };
+}
+export const tiltScan = (h, w, ri, cfg, opt) => scanTilts(h, ri, cfg, opt).map(t => scanOne(h, w, ri, cfg, opt, t));
 
 // Empfehlung für die ganze Fläche. Aufständern auf dem Schrägdach lohnt den Aufwand erst ab 5 % mehr Ertrag.
 export function pickBest(scan) {
@@ -380,6 +419,7 @@ export function instant(h, sims, month, hour, opt) {
     });
     out.tau.push(tau);
   }
+  if (opt.ac) { out.kw = Math.min(out.kw, opt.ac); out.max = Math.min(out.max, opt.ac); }
   out.shade = tot ? 1 - lit / tot : 0;
   return out;
 }

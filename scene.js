@@ -76,7 +76,8 @@ export class Scene {
     s.mods = new THREE.Group(); g.add(s.mods); this.scenes[h.id] = s;
   }
 
-  show(id) { this.cur = this.scenes[id]; this.dirty = true; if (!this.placed) { this.view('3d', true); this.placed = true; } }
+  show(id) { const o = this.cur; if (o && o !== this.scenes[id]) { o.sun.shadow.map?.dispose(); o.sun.shadow.map = null; }   // Schattenkarte des ausgeblendeten Hauses freigeben
+    this.cur = this.scenes[id]; this.dirty = true; if (!this.placed) { this.view('3d', true); this.placed = true; } }
 
   leaf(state, trees) {
     const s = this.cur, k = trees ? state : -2; if (s.leaf === k) return; s.leaf = k;
@@ -122,7 +123,7 @@ export class Scene {
       const im = new THREE.InstancedMesh(box(), [side, side, top, side, side, side], live.length); place(im, live); im.castShadow = true; im.receiveShadow = true;
       live.forEach((o, k) => { col.set(foto ? 0xffffff : this.mode === 'ertrag' ? ramp((o.m.y - 350) / 600) : ramp(o.t)); im.setColorAt(k, col); }); s.mods.add(im); s.pick.push([im, live]);
     }
-    if (ghost.length) { const im = new THREE.InstancedMesh(box(), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.28, depthWrite: false }), ghost.length); place(im, ghost); s.mods.add(im); s.pick.push([im, ghost]); }
+    if (ghost.length) { const im = new THREE.InstancedMesh(box(), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: ghost.length > live.length ? 0.24 : 0.28, depthWrite: false }), ghost.length); place(im, ghost); s.mods.add(im); s.pick.push([im, ghost]); }
     this.dirty = true;
   }
 
