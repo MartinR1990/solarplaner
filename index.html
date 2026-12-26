@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' blob: data:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Solarplaner</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<section id="lock" class="lock">
+  <form id="lockForm">
+    <img src="icon.svg" alt="" width="52" height="52">
+    <h1>Solarplaner</h1>
+    <p id="lockMsg">Die Hausdaten sind verschlüsselt. Bitte Passwort eingeben.</p>
+    <label for="pw">Passwort</label>
+    <input id="pw" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" required>
+    <label class="check"><input id="keep" type="checkbox" checked> Auf diesem Gerät merken</label>
+    <button class="primary" id="lockBtn">Öffnen</button>
+  </form>
+</section>
+
+<div id="app" hidden>
+<header class="bar">
+  <img src="icon.svg" alt="" width="28" height="28"><h1>Solarplaner</h1>
+  <div class="seg" id="houses" role="group" aria-label="Haus"></div>
+  <span class="grow"></span>
+  <button id="toEval" class="ghost">Auswertung</button>
+  <button id="pdf" class="primary">Als PDF speichern</button>
+  <button id="more" class="ghost icon" aria-label="Darstellung wechseln" title="Hell / Dunkel"><svg viewBox="0 0 20 20" width="18" height="18"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+  <button id="lockAgain" class="ghost icon" aria-label="Sperren" title="Sperren und Passwort vergessen"><svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="9" width="12" height="8" rx="2"/><path d="M7 9V6.5a3 3 0 0 1 6 0V9"/></svg></button>
+</header>
+
+<main>
+<div class="stage">
+  <div class="view" id="view">
+    <canvas id="gl" aria-label="3D-Ansicht des Hauses"></canvas>
+    <div class="hud tl">
+      <div class="seg small" id="views" role="group" aria-label="Blickrichtung"><button data-v="3d">3D</button><button data-v="oben">Von oben</button><button data-v="sonne" title="Alles, was von hier aus sichtbar ist, liegt gerade in der Sonne">Aus Sicht der Sonne</button></div>
+      <div class="seg small" id="modes" role="group" aria-label="Modulfarbe"><button data-m="foto" aria-pressed="true">Natürlich</button><button data-m="ertrag">Ertrag</button><button data-m="schatten">Schatten jetzt</button></div>
+      <div class="legend" id="legend" hidden><span id="legLo"></span><i></i><span id="legHi"></span></div>
+    </div>
+    <div class="hud tr"><div class="now">
+      <svg id="compass" viewBox="-50 -50 100 100" width="76" height="76" role="img" aria-label="Kompass mit Sonnenrichtung"></svg>
+      <div><b id="nowKw">–</b><span id="nowLbl">bei klarem Himmel</span><small id="nowSun"></small><small id="nowSh"></small></div></div></div>
+    <div class="dock">
+      <button id="play" class="round" aria-label="Tagesverlauf abspielen"><svg viewBox="0 0 20 20" width="18" height="18"><path id="playIcon" d="M6 4l10 6-10 6z" fill="currentColor"/></svg></button>
+      <div class="sl"><div class="top"><label for="hour">Uhrzeit</label><output id="hourOut"></output></div><input id="hour" type="range" min="4" max="22" step="0.25"><div class="ends"><span id="rise"></span><span id="set"></span></div></div>
+      <div class="sl"><div class="top"><label for="month">Monat</label><output id="monthOut"></output></div><input id="month" type="range" min="0" max="11" step="1"><div class="ticks" id="mticks"></div></div>
+    </div>
+  </div>
+
+  <aside class="side">
+    <section><h2>Dachflächen</h2><ul id="roofs" class="roofs"></ul></section>
+    <section id="edit"></section>
+    <details id="assume"><summary>Module und Annahmen</summary><div id="assumeBody"></div></details>
+    <div class="sum" id="sum"></div>
+  </aside>
+</div>
+
+<section class="eval" id="eval">
+  <div class="kpis" id="kpis"></div>
+  <div class="cards" id="cards"></div>
+  <footer id="foot"></footer>
+</section>
+</main>
+</div>
+<div id="tip" class="tip" hidden></div>
+<div id="toast" class="toast" role="status" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

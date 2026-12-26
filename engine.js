@@ -1,0 +1,385 @@
+// Rechenkern: Sonnenstand, Verschattung, Modulbelegung, Ertrag.
+// Läuft im Web Worker und in Node (Tests). Koordinaten: x = Ost, y = Nord, z = Höhe über Gelände am Haus (m).
+
+export const RAD = Math.PI / 180;
+const DEG = 180 / Math.PI;
+export const AZ_N = 120, AZ_STEP = 3;           // Himmelsraster: 120 Richtungen zu 3°
+export const EL_N = 32, EL_STEP = 2;            // 32 Höhenstufen zu 2° (0–64°, höher steht die Sonne hier nie)
+export const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+export const MDAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+// Lichtdämpfung im Laub je Meter Weg: Winter (kahl), Übergang, Sommer (belaubt)
+const LEAF_K = [0.08, 0.2, 0.4];
+const LEAF_OF_MONTH = [0, 0, 0, 1, 2, 2, 2, 2, 2, 1, 1, 0];
+
+export const DEFAULTS = {
+  modW: 1.134, modH: 1.762, wp: 450,   // Modulmaß (m) und Leistung (Wp)
+  loss: 14,                            // Systemverluste in %
+  gamma: -0.0035,                      // Temperaturbeiwert je °C
+  margin: 0.25,                        // Randabstand (m)
+  trees: true,
+};
+
+// ---------- Datenpaket ----------
+export async function gunzip(buf) {
+  const s = new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return new Response(s).arrayBuffer();
+}
+
+export function parseHouse(ab) {
+  const len = new DataView(ab).getUint32(0, true);
+  const meta = JSON.parse(new TextDecoder().decode(new Uint8Array(ab, 4, len)));
+  const base = 4 + len, b = meta.bufs;
+  const T = { ground: Int16Array, height: Uint16Array, cls: Uint8Array, nroof: Float32Array, nwall: Float32Array, owall: Float32Array, clumps: Float32Array, trunks: Float32Array, near: Uint8Array, wide: Uint8Array };
+  const h = { ...meta };
+  for (const k in b) h[k] = new T[k](ab, base + b[k][0], b[k][1] / T[k].BYTES_PER_ELEMENT);
+  prepareHouse(h);
+  return h;
+}
+
+export function inPoly(x, y, p) {
+  let c = false;
+  for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+    const [xi, yi] = p[i], [xj, yj] = p[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c;
+  }
+  return c;
+}
+function polyDist(x, y, p) {
+  let d = 1e9;
+  for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+    const [ax, ay] = p[j], [bx, by] = p[i], ux = bx - ax, uy = by - ay;
+    const t = Math.max(0, Math.min(1, ((x - ax) * ux + (y - ay) * uy) / (ux * ux + uy * uy || 1)));
+    d = Math.min(d, Math.hypot(x - ax - t * ux, y - ay - t * uy));
+  }
+  return d;
+}
+export const planeZ = (r, x, y) => r.plane[0] * x + r.plane[1] * y + r.plane[2];
+
+// Eigenes Haus als feines 10-cm-Raster: welche Dachfläche liegt wo, wo steht ein Kamin
+const OWN = 340, OWN_C = 0.1, OWN_R = 17;
+function prepareHouse(h) {
+  h.own = new Uint8Array(OWN * OWN); h.ownTop = new Float32Array(OWN * OWN);
+  const chim = h.obstacles.filter(o => o.kind === 'Kamin').map(o => ({ ...o, top: planeZ(h.roofs[o.roof], o.x, o.y) + o.h }));
+  for (let i = 0; i < OWN; i++) for (let j = 0; j < OWN; j++) {
+    const x = -OWN_R + (j + 0.5) * OWN_C, y = OWN_R - (i + 0.5) * OWN_C;
+    let best = 0, top = -99, near = false;
+    h.roofs.forEach((r, k) => {
+      if (inPoly(x, y, r.poly)) { const z = planeZ(r, x, y); if (z > top) { top = z; best = k + 1; } }
+      else if (!near && polyDist(x, y, r.poly) < 0.7) near = true;
+    });
+    if (!best && near) best = 255;             // Randstreifen: nur Gelände, damit Rasterkanten keine falschen Schatten werfen
+    if (best && best !== 255) for (const c of chim) {
+      const a = c.az * RAD, dx = x - c.x, dy = y - c.y, u = dx * Math.cos(a) - dy * Math.sin(a), v = dx * Math.sin(a) + dy * Math.cos(a);
+      if (Math.abs(u) < c.w / 2 && Math.abs(v) < c.d / 2 && c.top > top) { top = c.top; best = 200; }
+    }
+    h.own[i * OWN + j] = best; h.ownTop[i * OWN + j] = top;
+  }
+}
+
+// ---------- Sonnenstand (NOAA) ----------
+export function sunPos(utcMs, lat, lon) {
+  const T = (utcMs / 86400000 + 2440587.5 - 2451545) / 36525;
+  const L0 = (280.46646 + T * (36000.76983 + 0.0003032 * T)) % 360, M = (357.52911 + T * (35999.05029 - 0.0001537 * T)) * RAD;
+  const C = Math.sin(M) * (1.914602 - T * 0.004817) + Math.sin(2 * M) * 0.019993 + Math.sin(3 * M) * 0.000289;
+  const om = (125.04 - 1934.136 * T) * RAD, lam = (L0 + C - 0.00569 - 0.00478 * Math.sin(om)) * RAD;
+  const eps = (23.439291 - 0.0130042 * T + 0.00256 * Math.cos(om)) * RAD;
+  const dec = Math.asin(Math.sin(eps) * Math.sin(lam)), e = 0.016708634 - T * 0.000042037, y = Math.tan(eps / 2) ** 2, l0 = L0 * RAD;
+  const eot = 4 * DEG * (y * Math.sin(2 * l0) - 2 * e * Math.sin(M) + 4 * e * y * Math.sin(M) * Math.cos(2 * l0) - 0.5 * y * y * Math.sin(4 * l0) - 1.25 * e * e * Math.sin(2 * M));
+  const min = ((utcMs % 86400000) + 86400000) % 86400000 / 60000;
+  const ha = ((min + eot + 4 * lon) / 4 - 180) * RAD, la = lat * RAD;
+  const sz = Math.sin(la) * Math.sin(dec) + Math.cos(la) * Math.cos(dec) * Math.cos(ha);
+  const sx = -Math.cos(dec) * Math.sin(ha), sy = Math.cos(la) * Math.sin(dec) - Math.sin(la) * Math.cos(dec) * Math.cos(ha);
+  return { x: sx, y: sy, z: sz, el: Math.asin(Math.max(-1, Math.min(1, sz))) * DEG, az: (Math.atan2(sx, sy) * DEG + 360) % 360 };
+}
+// Uhrzeit in Deutschland: Sommerzeit vom letzten Märzsonntag bis letzten Oktobersonntag, 01:00 UTC
+export function tzOffset(utcMs) {
+  const y = new Date(utcMs).getUTCFullYear();
+  const last = m => { const d = new Date(Date.UTC(y, m + 1, 0)); return Date.UTC(y, m, d.getUTCDate() - d.getUTCDay(), 1); };
+  return utcMs >= last(2) && utcMs < last(9) ? 2 : 1;
+}
+export function sunLocal(house, month, hour, day = 15, year = 2026) {
+  const base = Date.UTC(year, month, day, 12), off = tzOffset(base);
+  return sunPos(Date.UTC(year, month, day) + (hour - off) * 3600000, house.lat, house.lon);
+}
+
+// ---------- Wetterjahr ----------
+// Stundenwerte sind Mittel der vorangehenden Stunde (UTC)
+export function prepareWeather(ab, lat, lon) {
+  const N = 8760, raw = new Int16Array(ab), Y = 2025, t0 = Date.UTC(Y, 0, 1), idx = [];
+  const col = k => new Float32Array(k);
+  const out = { n: 0, sx: col(N), sy: col(N), sz: col(N), el: col(N), bni: col(N), dhi: col(N), ghi: col(N), ai: col(N), ta: col(N), ws: col(N), month: new Uint8Array(N), hour: new Uint8Array(N), bin: new Int32Array(N) };
+  let ghiSum = 0;
+  for (let i = 0; i < N; i++) {
+    const ghi = raw[i] / 10, dhi = Math.min(raw[N + i] / 10, ghi);
+    ghiSum += ghi;
+    if (ghi <= 0) continue;
+    const t = t0 + (i - 0.5) * 3600000;
+    // Mittel über die Stunde, damit die Randstunden bei Sonnenauf- und -untergang stimmen
+    let s = 0, x = 0, y = 0, z = 0;
+    for (let q = -2; q <= 2; q++) { const p = sunPos(t + q * 720000, lat, lon); if (p.z > 0) { s += p.z; x += p.x * p.z; y += p.y * p.z; z += p.z * p.z; } }
+    const mean = s / 5; let sx = 0, sy = 0, sz = 0.02;
+    if (s > 0) { const l = Math.hypot(x, y, z); sx = x / l; sy = y / l; sz = z / l; }
+    let bni = mean > 0.02 ? Math.min((ghi - dhi) / mean, 1000) : 0;
+    const n = out.n++, doy = i / 24, ext = 1361 * (1 + 0.033 * Math.cos(2 * Math.PI * doy / 365)), loc = new Date(t + tzOffset(t) * 3600000);
+    out.sx[n] = sx; out.sy[n] = sy; out.sz[n] = sz; out.el[n] = Math.asin(sz) * DEG;
+    out.bni[n] = bni; out.dhi[n] = ghi - bni * mean; out.ghi[n] = ghi; out.ai[n] = bni / ext;
+    out.ta[n] = raw[2 * N + i] / 10; out.ws[n] = raw[3 * N + i] / 10;
+    out.month[n] = loc.getUTCMonth(); out.hour[n] = loc.getUTCHours();
+    const az = Math.atan2(sx, sy) * DEG + 360, a = Math.round(az / AZ_STEP) % AZ_N, e = Math.min(EL_N - 1, Math.floor(out.el[n] / EL_STEP));
+    out.bin[n] = a * EL_N + Math.max(0, e);
+  }
+  out.ghiSum = ghiSum / 1000;
+  return out;
+}
+
+// ---------- Verschattung ----------
+const STEPS = (() => { const s = []; let r = 0.25; while (r < 4) { s.push([r, 0.2]); r += 0.2; } while (r < 30) { s.push([r, 0.5]); r += 0.5; } while (r < 148) { s.push([r, 1]); r += 1; } return s; })();
+const DIRS = Array.from({ length: AZ_N }, (_, a) => [Math.sin(a * AZ_STEP * RAD), Math.cos(a * AZ_STEP * RAD)]);
+const COS_EL = Float32Array.from({ length: EL_N }, (_, k) => Math.cos((k + 0.5) * EL_STEP * RAD));
+const LEAF_N = LEAF_K.length;
+
+// Tastet von einem Punkt aus alle Richtungen ab. solid[a] = Tangens der höchsten festen Kante, path = Weg durch Laub je Himmelsfeld.
+export function marchSky(h, x0, y0, z0, ownRoof, trees, solid, path) {
+  const n = h.n, R = h.R, c = h.cell, G = h.ground, H = h.height, K = h.cls;
+  path.fill(0);
+  for (let a = 0; a < AZ_N; a++) {
+    const [dx, dy] = DIRS[a], off = a * EL_N;
+    let mx = Math.tan(h.horizon[a] * RAD), any = false;
+    for (let s = 0; s < STEPS.length; s++) {
+      const r = STEPS[s][0], x = x0 + dx * r, y = y0 + dy * r;
+      if (x > -OWN_R && x < OWN_R && y > -OWN_R && y < OWN_R) {
+        const o = ((OWN_R - y) / OWN_C | 0) * OWN + ((x + OWN_R) / OWN_C | 0), id = h.own[o];
+        if (id) {
+          if (id !== 255 && id !== ownRoof + 1) { const t = (h.ownTop[o] - z0) / r; if (t > mx) mx = t; }
+          continue;
+        }
+      }
+      const i = (R - y) / c | 0, j = (x + R) / c | 0;
+      if (i < 0 || j < 0 || i >= n || j >= n) break;
+      const q = i * n + j, g = G[q] / 100, hh = H[q] / 100;
+      if (K[q] === 2) {
+        if (!trees) continue;
+        const e = Math.atan((g + hh - z0) / r) * DEG / EL_STEP;
+        if (e > 0) { path[off + Math.min(EL_N - 1, e | 0)] += STEPS[s][1]; any = true; }
+      } else { const t = (g + hh - z0) / r; if (t > mx) mx = t; }
+    }
+    if (any) for (let k = EL_N - 2; k >= 0; k--) path[off + k] += path[off + k + 1];
+    solid[a] = mx;
+  }
+}
+
+// Schneidet ein Sichtstrahl ein anderes Modul? (für aufgeständerte Reihen)
+function blockers(mods, m) {
+  return mods.filter(o => o !== m && Math.hypot(o.c[0] - m.c[0], o.c[1] - m.c[1]) < 7 && Math.abs(o.c[2] - m.c[2]) < 4);
+}
+function hitsModule(px, py, pz, dx, dy, dz, o) {
+  const den = dx * o.n[0] + dy * o.n[1] + dz * o.n[2];
+  if (den > -1e-6 && den < 1e-6) return false;
+  const rx = o.c[0] - px, ry = o.c[1] - py, rz = o.c[2] - pz, t = (rx * o.n[0] + ry * o.n[1] + rz * o.n[2]) / den;
+  if (t < 0.02) return false;
+  const qx = dx * t - rx, qy = dy * t - ry, qz = dz * t - rz;
+  return Math.abs(qx * o.u[0] + qy * o.u[1] + qz * o.u[2]) < o.hw && Math.abs(qx * o.v[0] + qy * o.v[1] + qz * o.v[2]) < o.hh;
+}
+
+// Durchlässigkeit je Modul: Tabelle [Laubzustand][Himmelsfeld], Mittel aus mehreren Punkten auf dem Modul
+export function moduleSky(h, mods, trees, racks) {
+  const N = AZ_N * EL_N, solid = new Float32Array(AZ_N), path = new Float32Array(N);
+  const pts = [[-0.6, -0.6], [0.6, -0.6], [-0.6, 0.6], [0.6, 0.6]];
+  for (const m of mods) {
+    const T = m.T = new Float32Array(N * LEAF_N), bl = racks ? blockers(mods, m) : [];
+    for (const [fu, fv] of pts) {
+      const x = m.c[0] + m.u[0] * m.hw * fu + m.v[0] * m.hh * fv, y = m.c[1] + m.u[1] * m.hw * fu + m.v[1] * m.hh * fv, z = m.c[2] + m.u[2] * m.hw * fu + m.v[2] * m.hh * fv + 0.03;
+      marchSky(h, x, y, z, m.roof, trees, solid, path);
+      for (let a = 0; a < AZ_N; a++) {
+        const e = Math.atan(solid[a]) * DEG / EL_STEP;
+        for (let k = 0; k < EL_N; k++) {
+          let f = Math.max(0, Math.min(1, k + 1 - e));
+          if (!f) continue;
+          const q = a * EL_N + k;
+          if (bl.length) {
+            const ce = COS_EL[k], dx = DIRS[a][0] * ce, dy = DIRS[a][1] * ce, dz = Math.sin((k + 0.5) * EL_STEP * RAD);
+            if (dx * m.n[0] + dy * m.n[1] + dz * m.n[2] > 0) { let hit = false; for (const o of bl) if (hitsModule(x, y, z, dx, dy, dz, o)) { hit = true; break; } if (hit) continue; }
+          }
+          const L = path[q] / COS_EL[k];
+          for (let l = 0; l < LEAF_N; l++) T[l * N + q] += (L ? f * Math.exp(-LEAF_K[l] * L) : f) / pts.length;
+        }
+      }
+    }
+  }
+}
+
+// Anteil des sichtbaren Himmels aus Sicht der Modulfläche (diffuses Licht)
+function skyWeights(n) {
+  const w = new Float32Array(AZ_N * EL_N); let low = 0, rest = 0;
+  for (let a = 0; a < AZ_N; a++) for (let k = 0; k < 45; k++) {
+    const el = (k + 0.5) * EL_STEP * RAD, ce = Math.cos(el), c = Math.max(0, DIRS[a][0] * ce * n[0] + DIRS[a][1] * ce * n[1] + Math.sin(el) * n[2]) * ce;
+    if (k < EL_N) { w[a * EL_N + k] = c; low += c; } else rest += c;
+  }
+  return { w, rest, sum: low + rest };
+}
+
+// ---------- Modulbelegung ----------
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+export const normalOf = (tilt, az) => [Math.sin(tilt * RAD) * Math.sin(az * RAD), Math.sin(tilt * RAD) * Math.cos(az * RAD), Math.cos(tilt * RAD)];
+
+export function layoutRoof(h, ri, cfg, opt) {
+  const r = h.roofs[ri], flat = r.type !== 'haupt';
+  const frameAz = flat ? cfg.az : r.az, roofTilt = flat ? 0 : r.tilt, tilt = cfg.tilt;
+  const d = [Math.sin(frameAz * RAD), Math.cos(frameAz * RAD)], e = [d[1], -d[0]], cb = Math.cos(roofTilt * RAD);
+  const poly = r.poly.map(([x, y]) => [x * e[0] + y * e[1], -(x * d[0] + y * d[1]) / cb]);
+  const back = (u, v) => { const x = u * e[0] - v * cb * d[0], y = u * e[1] - v * cb * d[1]; return [x, y, planeZ(r, x, y)]; };
+  const obs = h.obstacles.filter(o => o.roof === ri && !(cfg.ignore || []).includes(o.kind)).map(o => {
+    const da = (o.az - frameAz) * RAD, w = Math.abs(o.w * Math.cos(da)) + Math.abs(o.d * Math.sin(da)), dd = Math.abs(o.d * Math.cos(da)) + Math.abs(o.w * Math.sin(da));
+    return { u: o.x * e[0] + o.y * e[1], v: -(o.x * d[0] + o.y * d[1]) / cb, w: w / 2 + 0.12, d: dd / cb / 2 + 0.12 };
+  });
+  const delta = tilt - roofTilt, sinD = Math.abs(Math.sin(delta * RAD)), cosD = Math.cos(delta * RAD), rack = Math.abs(delta) > 0.6, ew = flat && cfg.ew && tilt > 0;
+  const us = poly.map(p => p[0]), vs = poly.map(p => p[1]), u0 = Math.min(...us), u1 = Math.max(...us), v0 = Math.min(...vs), v1 = Math.max(...vs), mg = opt.margin;
+  const free = (a, b, c, f) => {
+    const A = a - mg, B = b + mg, C = c - mg, F = f + mg;
+    for (let i = 0; i <= 4; i++) { const u = A + (B - A) * i / 4; if (!inPoly(u, C, poly) || !inPoly(u, F, poly)) return false; }
+    for (let i = 1; i < 4; i++) { const v = C + (F - C) * i / 4; if (!inPoly(A, v, poly) || !inPoly(B, v, poly)) return false; }
+    for (const [pu, pv] of poly) if (pu > A && pu < B && pv > C && pv < F) return false;
+    for (const o of obs) if (a < o.u + o.w && b > o.u - o.w && c < o.v + o.d && f > o.v - o.d) return false;
+    return true;
+  };
+  let best = null;
+  const orient = cfg.orient === 'hoch' ? [0] : cfg.orient === 'quer' ? [1] : [0, 1];
+  for (const q of orient) {
+    const W = q ? opt.modH : opt.modW, L = q ? opt.modW : opt.modH, Lp = L * cosD, rise = L * sinD;
+    const pitch = rack && !ew ? Lp + Math.max(0.02, rise * cfg.gap) : Lp + 0.02;
+    const cyc = ew ? 2 * Lp + 0.05 + 0.25 : pitch, tries = 10;
+    for (let t = 0; t < tries; t++) {
+      const rows = []; for (let v = v0 + mg + cyc * t / tries, row = 0; v + Lp <= v1; row++) { rows.push([v, row]); v += ew ? (row % 2 ? Lp + 0.25 : Lp + 0.05) : pitch; }
+      // Dichteste Belegung: jede Reihe für sich. Ruhigere Belegung: alle Reihen im selben Spaltenraster.
+      const dense = []; for (const [v, row] of rows) { let u = u0 + mg, col = 0; while (u + W <= u1) { if (free(u, u + W, v, v + Lp)) { dense.push([u + W / 2, v + Lp / 2, row, col++]); u += W + 0.02; } else u += 0.05; } }
+      if (best && dense.length < best.list.length) continue;
+      let list = [];
+      for (let s = 0; s < 14; s++) { const g = []; for (const [v, row] of rows) for (let u = u0 + mg + (W + 0.02) * s / 14, col = 0; u + W <= u1; u += W + 0.02, col++) if (free(u, u + W, v, v + Lp)) g.push([u + W / 2, v + Lp / 2, row, col]); if (g.length > list.length) list = g; }
+      if (list.length < dense.length * 0.9) list = dense;
+      // Bei gleicher Anzahl gewinnt Hochformat und die Lage möglichst weit oben am Dach (weniger Schatten)
+      const score = list.length - q * 0.4 + (list.length ? list.reduce((s, m) => s + m[1], 0) / list.length : 0) * 0.02;
+      if (!best || score > best.score) best = { score, list, W, L, rise, q };
+    }
+  }
+  const mods = best.list.map(([u, v, row, col], i) => {
+    const flip = ew && row % 2 === 1, az = (frameAz + (flip ? 180 : 0)) % 360, n = normalOf(tilt, az);
+    const D = [Math.sin(az * RAD), Math.cos(az * RAD)], U = [D[1], -D[0], 0], Vv = [-D[0] * Math.cos(tilt * RAD), -D[1] * Math.cos(tilt * RAD), Math.sin(tilt * RAD)];
+    const c = back(u, v), lift = 0.12 + (rack ? best.rise / 2 : 0), up = normalOf(roofTilt, frameAz);
+    return { id: i, roof: ri, row, col, c: c.map((q, k) => q + up[k] * lift), u: U, v: Vv, n, hw: best.W / 2, hh: best.L / 2, az, tilt };
+  });
+  return { mods, quer: !!best.q, rack };
+}
+
+// ---------- Ertrag ----------
+// Wirkungsgrad relativ zu Normbedingungen (Huld-Modell wie bei PVGIS, Temperaturbeiwert einstellbar)
+export function relEff(g, tm, gamma) {
+  if (g < 1) return 0;
+  const l = Math.log(g / 1000), t = tm - 25;
+  return Math.max(0, 1 - 0.017237 * l - 0.040465 * l * l + t * (gamma + 0.000149 * l + 0.00017 * l * l) + 0.000005 * t * t);
+}
+
+// Einstrahlung auf eine Ebene, getrennt nach direkt / diffus / Boden
+export function planeIrr(w, n) {
+  const N = w.n, beam = new Float32Array(N), iso = new Float32Array(N), refl = new Float32Array(N), fs = (1 + n[2]) / 2, fg = 0.2 * (1 - n[2]) / 2;
+  for (let i = 0; i < N; i++) {
+    const c = w.sx[i] * n[0] + w.sy[i] * n[1] + w.sz[i] * n[2];
+    if (c > 0.01) { const iam = Math.max(0, 1 - 0.05 * (1 / c - 1)); beam[i] = (w.bni[i] + w.dhi[i] * w.ai[i] / Math.max(w.sz[i], 0.087)) * c * iam; }
+    iso[i] = w.dhi[i] * (1 - w.ai[i]) * fs * 0.95; refl[i] = w.ghi[i] * fg * 0.95;
+  }
+  return { beam, iso, refl };
+}
+
+// Jahresertrag (kWh je kWp) einer Ebene. T = Durchlässigkeitstabelle oder null (ohne Schatten)
+export function yieldPlane(w, n, T, opt, sink, irr) {
+  const N = AZ_N * EL_N, p = irr || planeIrr(w, n), pr = 1 - opt.loss / 100, svf = [1, 1, 1];
+  if (T) { const W = (irr && irr.W) || skyWeights(n); if (irr) irr.W = W; for (let l = 0; l < LEAF_N; l++) { let s = W.rest; const o = l * N; for (let q = 0; q < N; q++) s += T[o + q] * W.w[q]; svf[l] = s / W.sum; } }
+  let sum = 0;
+  for (let i = 0; i < w.n; i++) {
+    const l = LEAF_OF_MONTH[w.month[i]], tau = T ? T[l * N + w.bin[i]] : 1, g = p.beam[i] * tau + p.iso[i] * svf[l] + p.refl[i];
+    if (g < 1) continue;
+    const e = g / 1000 * relEff(g, w.ta[i] + g / (26.9 + 6.2 * w.ws[i] * 0.6), opt.gamma) * pr;
+    sum += e;
+    if (sink) { sink.month[w.month[i]] += e * sink.f; sink.prof[w.month[i] * 24 + w.hour[i]] += e * sink.f; }
+  }
+  return sum;
+}
+
+export function simulateRoof(h, w, ri, cfg, opt, off = []) {
+  const { mods, quer, rack } = layoutRoof(h, ri, cfg, opt), skip = new Set(off);
+  moduleSky(h, mods.filter(m => !skip.has(m.id)), opt.trees, rack);
+  const month = new Float64Array(12), prof = new Float64Array(288), kwp1 = opt.wp / 1000, cache = {};
+  let ideal = 0, kwh = 0, cnt = 0;
+  for (const m of mods) {
+    if (skip.has(m.id)) { m.off = true; m.y = 0; continue; }
+    const key = m.az + '|' + m.tilt, irr = cache[key] || (cache[key] = planeIrr(w, m.n));
+    if (irr.ideal === undefined) irr.ideal = yieldPlane(w, m.n, null, opt, null, irr);
+    m.y = yieldPlane(w, m.n, m.T, opt, { month, prof, f: kwp1 }, irr); m.loss = 1 - m.y / irr.ideal;
+    ideal += irr.ideal * kwp1; kwh += m.y * kwp1; cnt++;
+  }
+  for (let q = 0; q < 12; q++) for (let k = 0; k < 24; k++) prof[q * 24 + k] /= MDAYS[q];
+  return { roof: ri, mods, quer, rack, count: cnt, kwp: cnt * kwp1, kwh, spec: cnt ? kwh / (cnt * kwp1) : 0, shade: ideal ? 1 - kwh / ideal : 0, month, prof };
+}
+
+// Himmelstabelle für die Dachmitte (Horizontbild und Winkelkarte)
+export function centerSky(h, ri, trees) {
+  const r = h.roofs[ri]; let A = 0, x = 0, y = 0;
+  r.poly.forEach(([a, b], i) => { const [c, d] = r.poly[(i + 1) % r.poly.length], k = a * d - c * b; A += k; x += (a + c) * k; y += (b + d) * k; });
+  x /= 3 * A; y /= 3 * A;
+  const m = { c: [x, y, planeZ(r, x, y) + 0.15], u: [1, 0, 0], v: [0, 1, 0], n: [0, 0, 1], hw: 0.5, hh: 0, roof: ri };
+  moduleSky(h, [m], trees, false);
+  const solid = new Float32Array(AZ_N), path = new Float32Array(AZ_N * EL_N), tree = new Float32Array(AZ_N);
+  marchSky(h, ...m.c, ri, trees, solid, path);
+  for (let a = 0; a < AZ_N; a++) for (let k = 0; k < EL_N; k++) if (path[a * EL_N + k] > 0) tree[a] = (k + 1) * EL_STEP;
+  return { T: m.T, solid: Array.from(solid, t => Math.max(0, Math.atan(t) * DEG)), tree: Array.from(tree) };
+}
+
+export function angleMap(h, w, ri, opt) {
+  const { T } = centerSky(h, ri, opt.trees), tilts = [], azs = [], val = [];
+  for (let t = 0; t <= 90; t += 5) tilts.push(t);
+  for (let a = 0; a < 360; a += 15) azs.push(a);
+  let best = { y: 0 };
+  const f = (t, a) => { const y = yieldPlane(w, normalOf(t, a), T, opt); if (y > best.y) best = { y, tilt: t, az: a }; return y; };
+  for (const t of tilts) for (const a of azs) val.push(f(t, a));
+  const c = { ...best };
+  for (let t = Math.max(0, c.tilt - 4); t <= Math.min(90, c.tilt + 4); t += 2) for (let a = c.az - 10; a <= c.az + 10; a += 5) f(t, (a + 360) % 360);
+  return { tilts, azs, val, best };
+}
+
+// Ertrag über den Aufstellwinkel, jeweils mit neuer Belegung
+export function tiltScan(h, w, ri, cfg, opt) {
+  const r = h.roofs[ri], set = new Set();
+  if (r.type === 'haupt') { for (let t = Math.max(0, Math.ceil(r.tilt / 5) * 5 - 20); t <= Math.min(80, r.tilt + 25); t += 5) set.add(t); set.add(Math.round(r.tilt)); }
+  else for (let t = 0; t <= 60; t += 5) set.add(t);
+  return [...set].sort((a, b) => a - b).map(t => {
+    const par = r.type === 'haupt' && t === Math.round(r.tilt), s = simulateRoof(h, w, ri, { ...cfg, tilt: par ? r.tilt : t }, opt);
+    return { tilt: t, par, count: s.count, kwp: s.kwp, kwh: s.kwh, spec: s.spec };
+  });
+}
+
+// Empfehlung für die ganze Fläche. Aufständern auf dem Schrägdach lohnt den Aufwand erst ab 5 % mehr Ertrag.
+export function pickBest(scan) {
+  const b = scan.reduce((x, y) => y.kwh > x.kwh ? y : x), p = scan.find(s => s.par);
+  return p && p.kwh * 1.05 >= b.kwh ? p : b;
+}
+
+// Momentanwerte bei klarem Himmel
+export function instant(h, sims, month, hour, opt) {
+  const s = sunLocal(h, month, hour), N = AZ_N * EL_N, l = LEAF_OF_MONTH[month], out = { sun: s, tau: [], kw: 0, max: 0, shade: 0 };
+  if (s.el <= 0) { out.tau = sims.map(q => new Float32Array(q.mods.length)); return out; }
+  const am = 1 / (s.z + 0.50572 * Math.pow(s.el + 6.07995, -1.6364)), dni = 1361 * Math.pow(0.7, Math.pow(am, 0.678)), dhi = 25 + 0.1 * dni * s.z, ghi = dni * s.z + dhi;
+  const a = Math.round(s.az / AZ_STEP) % AZ_N, k = Math.min(EL_N - 1, s.el / EL_STEP | 0), T0 = [2, 3, 6, 10, 14, 17, 19, 19, 15, 11, 6, 3][month] + 3;
+  let lit = 0, tot = 0;
+  for (const q of sims) {
+    const tau = new Float32Array(q.mods.length);
+    q.mods.forEach((m, i) => {
+      if (m.off) return;
+      const c = Math.max(0, dot([s.x, s.y, s.z], m.n)), t = c > 0 ? m.T[l * N + a * EL_N + k] : 0; tau[i] = t;
+      const dif = dhi * (1 + m.n[2]) / 2 + ghi * 0.1 * (1 - m.n[2]), P = x => { const g = dni * c * x + dif; return g / 1000 * relEff(g, T0 + g / 35, opt.gamma) * (1 - opt.loss / 100) * opt.wp / 1000; };
+      out.kw += P(t); out.max += P(1); lit += t; tot++;
+    });
+    out.tau.push(tau);
+  }
+  out.shade = tot ? 1 - lit / tot : 0;
+  return out;
+}
