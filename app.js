@@ -80,7 +80,9 @@ function axes(r) { const o = []; r.poly.forEach(([x, y], k) => { const [X, Y] = 
 const defaults = r => ({ tilt: r.type === 'flach' ? 15 : r.tilt, az: r.type === 'flach' ? axes(r).reduce((a, b) => Math.abs(b - 180) < Math.abs(a - 180) ? b : a, 90) : flat(r) ? Math.round(r.az) : r.az, ew: false, gap: 1.6, orient: 'auto', on: r.type === 'flach' || (r.type === 'haupt' && !!r.on && r.az > 90 && r.az < 270) });
 // Balkonkraftwerk: zwei Module auf einer Fläche, am liebsten auf einem Flachdach, sonst auf der sonnigsten Dachseite
 function balkonDefaults(h) { const f = h.roofs.findIndex(r => r.type === 'flach'), k = f >= 0 ? f : h.roofs.reduce((b, r, i) => r.type === 'haupt' && Math.abs(r.az - 180) < Math.abs(h.roofs[b].az - 180) ? i : b, 0); return h.roofs.map((r, i) => ({ ...defaults(r), n: BALKON.n, on: i === k, ...(flat(r) ? { tilt: 30, az: 180 } : {}) })); }
-const simArg = id => ({ id, cfgs: S.cfg[ck(id)], opt: opt(), use: useArg(id), month: S.month, hour: S.hour });
+// Eine ausgeschaltete Fläche ohne Module wird mit der üblichen Anzahl gerechnet, sonst stünden dort 0 kWh je kWp. Sie zählt trotzdem nirgends mit
+const leer = c => !c.on && (c.n === 0 || c.pick && !c.pick.length), probe = c => { const { pick, off, ...r } = c; return { ...r, n: balkon() ? BALKON.n : null }; };
+const simArg = id => ({ id, cfgs: S.cfg[ck(id)].map(c => leer(c) ? probe(c) : c), opt: opt(), use: useArg(id), month: S.month, hour: S.hour });
 
 // ---------- Rechnen: immer nur der neueste Stand ----------
 let busy = false, again = false, slow;
