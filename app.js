@@ -7,12 +7,12 @@ import { MUSTER } from './speicher.js';
 const $ = id => document.getElementById(id), nf = (v, d = 0) => v.toLocaleString('de-DE', { minimumFractionDigits: d, maximumFractionDigits: d });
 const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const k in props) { if (k === 'class') e.className = props[k]; else if (k.startsWith('on')) e.addEventListener(k.slice(2), props[k]); else if (k in e && k !== 'list') e[k] = props[k]; else e.setAttribute(k, props[k]); } e.append(...kids.filter(k => k != null)); return e; };
 const LS = 'solarplaner.v1', H = {}, res = {}, maps = {};
-let S = { id: null, month: 5, hour: 13.5, sel: {}, cfg: {}, art: 'dach', use: {}, bat: {}, price: 37, feed: 7, limit: 50, goal: 'geld', wander: false, wp: 450, loss: 14, trees: true, thermal: true, theme: null }, scene, tab = {}, scanRes = null, wk, seq = 0; const calls = new Map();
+let S = { id: null, month: 5, hour: 13.5, sel: {}, cfg: {}, art: 'dach', use: {}, bat: {}, price: 37, feed: 7, limit: 50, goal: 'geld', wander: false, wp: 450, ml: 1762, mw: 1134, loss: 14, trees: true, thermal: true, theme: null }, scene, tab = {}, scanRes = null, wk, seq = 0; const calls = new Map();
 try { S = { ...S, ...JSON.parse(localStorage.getItem(LS) || '{}') }; } catch { /* erster Start */ }
 for (const id in S.off || {}) S.off[id].forEach((o, i) => { if (o.length && S.cfg[id]?.[i]) S.cfg[id][i].off = o; }); delete S.off;   // Abwahl aus der ersten Fassung
 const keep = () => { try { localStorage.setItem(LS, JSON.stringify(S)); } catch { /* privater Modus */ } };
 const rpc = (fn, arg, tr = []) => new Promise((ok, no) => { const n = ++seq; calls.set(n, [ok, no]); wk.postMessage({ n, fn, arg }, tr); });
-const opt = () => ({ ...DEFAULTS, wp: S.wp, loss: S.loss, trees: S.trees, ignore: S.thermal ? [] : ['Solarthermie'], ac: balkon() ? BALKON.ac : 0 });
+const opt = () => ({ ...DEFAULTS, wp: S.wp, modH: Math.max(S.ml, S.mw) / 1000, modW: Math.min(S.ml, S.mw) / 1000, loss: S.loss, trees: S.trees, ignore: S.thermal ? [] : ['Solarthermie'], ac: balkon() ? BALKON.ac : 0 });
 // Jedes Haus hat zwei getrennte Planungen: ganze Dachanlage und Balkonkraftwerk
 const balkon = () => S.art === 'balkon', ck = (id = S.id) => balkon() ? id + '#b' : id;
 const house = () => H[S.id], cfgs = () => S.cfg[ck()], sel = () => S.sel[ck()] ?? 0, theme = () => document.documentElement.dataset.theme === 'dark' ? C.DARK : C.LIGHT;
@@ -23,6 +23,10 @@ const useOf = id => S.use[id] ||= { kwh: 4000, muster: 'std' }, batOf = id => S.
 const useArg = id => ({ ...useOf(id), cap: batOf(id).on ? batOf(id).kwh : 0, plan: batOf(id).on && !!batOf(id).plan, price: S.price / 100, feed: balkon() ? 0 : S.feed / 100, limit: S.limit / 100 });
 const flat = r => r.type !== 'haupt', mods = n => n === 1 ? '1 Modul' : nf(n) + ' Module';
 const size = kwp => balkon() ? nf(kwp * 1000) + ' Wp' : nf(kwp, 1) + ' kWp', power = kw => balkon() ? nf(kw * 1000) + ' W' : nf(kw, 1) + ' kW';
+// Eingabefeld für genaue Werte aus dem Datenblatt. Komma und Punkt gelten beide, eine Einheit dahinter stört nicht
+const zahl = t => { const m = /^\s*([\d.,]*\d)\s*[a-zA-Z]*\s*$/.exec(t); if (!m) return NaN; const p = m[1].replace(/,/g, '.').split('.'), e = p.length > 1 ? '.' + p.pop() : ''; return +(p.join('') + e); };
+const field = (id, label, unit, on) => el('span', { class: 'num' }, el('input', { id, type: 'text', inputmode: 'decimal', autocomplete: 'off', 'aria-label': `${label} in ${unit}`, onfocus: e => e.target.select(), onkeydown: e => { if (e.key === 'Enter') e.target.blur(); }, onchange: e => on(zahl(e.target.value)) }), el('span', {}, unit));
+const fit = (v, lo, hi, unit) => { if (v < lo || v > hi) toast(`Möglich sind ${nf(lo, lo % 1 ? 1 : 0)} bis ${nf(hi)} ${unit}.`, 5000); return Math.max(lo, Math.min(hi, v)); };
 const toast = (t, ms = 3500) => { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(toast.t); if (ms) toast.t = setTimeout(() => { $('toast').hidden = true; }, ms); };
 
 // ---------- Anmeldung ----------
@@ -117,7 +121,8 @@ function buildStatic() {
   $('pdf').onclick = pdf;
   const sl = (id, label, min, max, step, get, set, unit) => { const o = el('output', {}, get() + unit); return el('div', { class: 'ctl' }, el('div', { class: 'top' }, el('label', { htmlFor: id }, label), o), el('input', { id, type: 'range', min, max, step, value: get(), oninput: e => { set(+e.target.value); o.textContent = e.target.value + unit; compute(); } })); };
   const sw = (label, get, set) => el('div', { class: 'line' }, el('span', {}, label), el('label', { class: 'sw' }, el('input', { type: 'checkbox', checked: get(), 'aria-label': label, onchange: e => { set(e.target.checked); time(); compute(); } }), el('i')));
-  $('assumeBody').replaceChildren(sl('wp', 'Modulleistung', 380, 500, 5, () => S.wp, v => { S.wp = v; }, ' Wp'), sl('loss', 'Systemverluste', 5, 25, 1, () => S.loss, v => { S.loss = v; }, ' %'), sw('Bäume berücksichtigen', () => S.trees, v => { S.trees = v; }), sl('price', 'Strompreis', 20, 50, 0.5, () => S.price, v => { S.price = v; }, ' ct/kWh'), sl('feed', 'Einspeisevergütung (Dachanlage)', 0, 13, 0.1, () => S.feed, v => { S.feed = v; }, ' ct/kWh'), sl('limit', 'Einspeisung höchstens', 50, 100, 5, () => S.limit, v => { S.limit = v; }, ' % der kWp'), el('p', { class: 'hint' }, 'Vorbelegt sind der Durchschnittspreis 2026 (BDEW) und die Sätze, die für neue Anlagen ab 2027 vorgesehen sind: 7 ct und höchstens 50 % der Leistung ins Netz. Trag deine Werte ein.'), sw('Solarthermie bleibt auf dem Dach', () => S.thermal, v => { S.thermal = v; for (const k in S.cfg) S.cfg[k].forEach(c => { clearPick(c); delete c.turn; }); }), el('p', { class: 'hint' }, 'Modulmaß 1,76 × 1,13 m, Randabstand 25 cm. Die Systemverluste umfassen Wechselrichter, Kabel, Schmutz und Alterung.'));
+  buildModul();
+  $('assumeBody').replaceChildren(sl('loss', 'Systemverluste', 5, 25, 1, () => S.loss, v => { S.loss = v; }, ' %'), sw('Bäume berücksichtigen', () => S.trees, v => { S.trees = v; }), sl('price', 'Strompreis', 20, 50, 0.5, () => S.price, v => { S.price = v; }, ' ct/kWh'), sl('feed', 'Einspeisevergütung (Dachanlage)', 0, 13, 0.1, () => S.feed, v => { S.feed = v; }, ' ct/kWh'), sl('limit', 'Einspeisung höchstens', 50, 100, 5, () => S.limit, v => { S.limit = v; }, ' % der kWp'), el('p', { class: 'hint' }, 'Vorbelegt sind der Durchschnittspreis 2026 (BDEW) und die Sätze, die für neue Anlagen ab 2027 vorgesehen sind: 7 ct und höchstens 50 % der Leistung ins Netz. Trag deine Werte ein.'), sw('Solarthermie bleibt auf dem Dach', () => S.thermal, v => { S.thermal = v; for (const k in S.cfg) S.cfg[k].forEach(c => { clearPick(c); delete c.turn; }); S.hand = {}; }), el('p', { class: 'hint' }, 'Zum Dachrand bleiben 25 cm frei. Die Systemverluste umfassen Wechselrichter, Kabel, Schmutz und Alterung.'));
   const card = (id, title, table = true) => el('article', { class: 'card', id: 'card-' + id }, el('header', {}, el('div', {}, el('h3', {}, title), el('p', { id: 'cap-' + id })), table ? el('div', { class: 'seg small' }, ...['Grafik', 'Tabelle'].map((t, i) => el('button', { 'aria-pressed': !i, onclick: e => { tab[id] = i; [...e.target.parentElement.children].forEach((b, k) => b.setAttribute('aria-pressed', k === i)); $('plot-' + id).hidden = !!i; $('tab-' + id).hidden = !i; } }, t))) : null), el('div', { id: 'plot-' + id, class: 'plot' }), el('div', { id: 'tab-' + id, class: 'tw', hidden: true }));
   $('cards').replaceChildren(card('month', 'Ertrag pro Monat'), card('day', 'Tagesverlauf'), card('heat', 'Welche Ausrichtung ist optimal?', false), card('tilt', 'Ertrag nach Aufstellwinkel'), card('sky', 'Sonnenbahn und Hindernisse', false), card('cmp', 'Alle Häuser', false), el('h2', {}, 'Verbrauch und Speicher'), el('div', { class: 'kpis', id: 'kpis2' }), card('flow', 'Woher kommt der Strom?'), card('soc', 'Wie voll ist der Speicher?'), card('bil', 'Wohin geht der Solarstrom?'), card('size', 'Welche Speichergröße passt?'), card('tips', 'Was bringt die Optimierung?', false), card('roofs', 'Dachflächen im Vergleich', false));
   buildAkku();
@@ -182,19 +187,53 @@ function drawMod() {
   box.hidden = false;
 }
 
+// ---------- Modulgröße und Leistung, gilt für alle Häuser ----------
+const MASSE = [[1722, 1134], [1762, 1134], [1961, 1134], [2278, 1134]];
+const masse = (a = S.ml, b = S.mw) => Math.max(a, b) + 'x' + Math.min(a, b);   // welche Seite in welchem Feld steht, ist egal
+const mm = v => Math.round(v < 10 ? v * 1000 : v < 300 ? v * 10 : v);   // auch in m oder cm eingegeben
+function buildModul() {
+  const setWp = v => { S.wp = v; drawModul(); compute(); };
+  $('modulBody').replaceChildren(
+    el('div', { class: 'pair' }, el('div', {}, el('label', { htmlFor: 'ml' }, 'Länge'), field('ml', 'Modullänge', 'mm', v => setMasse(mm(v), S.mw))), el('div', {}, el('label', { htmlFor: 'mw' }, 'Breite'), field('mw', 'Modulbreite', 'mm', v => setMasse(S.ml, mm(v))))),
+    el('div', { class: 'ctl' }, el('span', {}, 'Übliche Größen'), el('div', { class: 'chips', id: 'masse', role: 'group', 'aria-label': 'Übliche Modulgrößen' }, ...MASSE.map(([l, b]) => el('button', { 'data-m': l + 'x' + b, title: `${l} × ${b} mm`, onclick: () => setMasse(l, b) }, `${nf(l / 1000, 2)} × ${nf(b / 1000, 2)}`)))),
+    el('div', { class: 'ctl' }, el('div', { class: 'top' }, el('label', { htmlFor: 'wpN' }, 'Leistung je Modul'), field('wpN', 'Leistung je Modul', 'Wp', v => { if (isNaN(v)) return drawModul(); setWp(Math.round(fit(v, 100, 750, 'Wp'))); })), el('input', { id: 'wp', type: 'range', min: 100, max: 750, step: 5, 'aria-label': 'Leistung je Modul', oninput: e => setWp(+e.target.value) })),
+    el('p', { class: 'hint', id: 'modH' })); drawModul();
+}
+function drawModul() {
+  const a = S.ml * S.mw / 1e6, d = S.wp / a, odd = d < 180 || d > 255; $('ml').value = S.ml; $('mw').value = S.mw; $('wp').value = $('wpN').value = S.wp; $('modS').textContent = `${nf(S.ml / 1000, 2)} × ${nf(S.mw / 1000, 2)} m, ${S.wp} Wp`;
+  for (const b of $('masse').children) b.setAttribute('aria-pressed', b.dataset.m === masse());
+  $('modH').className = odd ? 'hint err' : 'hint'; $('modH').textContent = odd ? `Das sind ${nf(d)} W je m², üblich sind etwa 200 bis 240. Passt die Leistung zur Größe?` : `${nf(a, 2)} m² je Modul, ${nf(d)} W je m². Maße und Leistung stehen im Datenblatt und gelten hier für alle Häuser.`;
+}
+// Andere Größe, andere Plätze: Von Hand gewählte Plätze und gedrehte Module gelten nur für ihre Größe. Sie werden dazu gemerkt und
+// kommen mit der alten Größe zurück, solange die Fläche sonst nicht verstellt wurde. Die gewünschte Anzahl bleibt
+const lage = c => JSON.stringify([c.tilt, c.az, c.ew, c.gap, c.orient, c.n]);
+function setMasse(a, b) {
+  if (isNaN(a) || isNaN(b)) return drawModul(); const l = fit(a, 400, 2500, 'mm'), w = fit(b, 400, 2500, 'mm'), key = masse(l, w), vor = masse();
+  if (l * w < 4e5) { toast('Das Modul wäre kleiner als 0,4 m². Bitte die Maße prüfen.', 5000); return drawModul(); } if (key === vor) { S.ml = l; S.mw = w; keep(); return drawModul(); }
+  const hand = {}, own = c => c.pick || c.off || c.turn && Object.keys(c.turn).length, clear = c => { clearPick(c); delete c.turn; }; let weg = 0;
+  for (const k in S.cfg) S.cfg[k].forEach((c, i) => { if (own(c)) { (hand[k] ||= {})[i] = { pick: c.pick, off: c.off, turn: c.turn, lage: lage(c) }; weg++; } clear(c); });
+  for (const q of Object.values(lastAuto)) q.old.forEach(clear);
+  S.hand = { ...S.hand }; if (weg) S.hand[vor] = hand; S.ml = l; S.mw = w; const alt = S.hand[key] || {}; delete S.hand[key];
+  for (const k in alt) for (const i in alt[k]) { const c = S.cfg[k]?.[i], { lage: g, ...q } = alt[k][i]; if (c && lage(c) === g) for (const n in q) if (q[n]) c[n] = q[n]; }
+  if (weg) toast('Die Plätze sind neu verteilt. Von Hand gewählte oder gedrehte Module kommen mit der alten Größe zurück.', 7000);
+  msel = null; drawModul(); for (const k of ['sum', 'roofs']) $(k).classList.add('busy'); compute();   // blass, bis die Zahlen zur neuen Größe gehören
+}
+
 // ---------- Verbrauch, Speicher, Optimierung ----------
 const ZIEL = { geld: ['Ausgewogen', 'Höchste Ersparnis: selbst genutzter Strom und Einspeisung zusammen.'], eigen: ['Eigenverbrauch', 'Möglichst viel Solarstrom direkt oder über den Speicher selbst nutzen.'], kwh: ['Meiste kWh', 'Höchster Ertrag, egal wann er anfällt.'] };
 function buildAkku() {
   const sl = (id, label, on) => el('div', { class: 'ctl', id: id + 'C' }, el('div', { class: 'top' }, el('label', { htmlFor: id }, label), el('output', { id: id + 'O' })), el('input', { id, type: 'range', oninput: e => { on(+e.target.value); drawAkku(); compute(); } }));
   const sw = (id, label, on) => el('div', { class: 'line' }, el('span', {}, label), el('label', { class: 'sw' }, el('input', { id, type: 'checkbox', 'aria-label': label, onchange: e => on(e.target.checked) }), el('i')));
   $('akkuBody').replaceChildren(sl('load', 'Stromverbrauch im Jahr', v => { useOf(S.id).kwh = v; }), el('div', { class: 'seg small wide', id: 'muster', role: 'group', 'aria-label': 'Wann wird Strom verbraucht?' }, ...Object.entries(MUSTER).map(([k, m]) => el('button', { 'data-k': k, onclick: () => { useOf(S.id).muster = k; drawAkku(); compute(); } }, m.name))),
-    sw('batOn', 'Mit Speicher rechnen', v => { batOf(S.id).on = v; drawAkku(); compute(); }), sl('bat', 'Speichergröße', v => { batOf(S.id).kwh = v; }), el('div', { id: 'planC' }, sw('plan', 'Vorausschauend laden', v => { batOf(S.id).plan = v; drawAkku(); compute(); }), el('p', { class: 'hint' }, 'Der Speicher nimmt vor allem die Mittagsspitze auf und ist abends trotzdem voll. Dafür muss er eine Wettervorhersage nutzen.')), el('p', { class: 'hint', id: 'akkuH' }),
+    sw('batOn', 'Mit Speicher rechnen', v => { batOf(S.id).on = v; drawAkku(); compute(); }), el('div', { class: 'ctl', id: 'batC' }, el('div', { class: 'top' }, el('label', { htmlFor: 'batN' }, 'Speichergröße'), field('batN', 'Speichergröße', 'kWh', v => { if (isNaN(v)) return drawAkku(); const [lo, hi] = batMax(); setBat(Math.round(fit(v >= 100 ? v / 1000 : v, lo, hi, 'kWh') * 100) / 100); })), el('input', { id: 'bat', type: 'range', step: 0.5, 'aria-label': 'Speichergröße', oninput: e => setBat(+e.target.value) })), el('p', { class: 'hint', id: 'batH' }), el('div', { id: 'planC' }, sw('plan', 'Vorausschauend laden', v => { batOf(S.id).plan = v; drawAkku(); compute(); }), el('p', { class: 'hint' }, 'Der Speicher nimmt vor allem die Mittagsspitze auf und ist abends trotzdem voll. Dafür muss er eine Wettervorhersage nutzen.')), el('p', { class: 'hint', id: 'akkuH' }),
     el('div', { class: 'auto' }, el('h3', {}, 'Automatisch optimieren'), el('div', { class: 'seg small', id: 'goal', role: 'group', 'aria-label': 'Ziel der Optimierung' }, ...Object.entries(ZIEL).map(([k, [n]]) => el('button', { 'data-k': k, onclick: () => { S.goal = k; keep(); drawAkku(); } }, n))), el('p', { class: 'hint', id: 'goalH' }), sw('wander', 'Auch ausgeschaltete Dächer nutzen', v => { S.wander = v; keep(); }), el('button', { class: 'primary', id: 'autoBtn', onclick: auto }, 'Beste Aufstellung suchen'), el('div', { class: 'res', id: 'autoRes', hidden: true })));
   $('load').min = 1000; $('load').max = 12000; $('load').step = 100; drawAkku();
 }
+// Wer eine Größe einstellt, will auch mit Speicher rechnen
+const batMax = () => balkon() ? [0.5, 10] : [1, 40], setBat = v => { const b = batOf(S.id); b.kwh = v; b.on = true; drawAkku(); compute(); };
 function drawAkku() {
   if (!$('load')) return; const u = useOf(S.id), b = batOf(S.id); $('load').value = u.kwh; $('loadO').textContent = nf(u.kwh) + ' kWh'; for (const e of $('muster').children) e.setAttribute('aria-pressed', e.dataset.k === u.muster);
-  $('bat').min = balkon() ? 0.5 : 2; $('bat').max = balkon() ? 6 : 20; $('bat').step = 0.5; $('bat').value = b.kwh; $('batO').textContent = nf(b.kwh, 1) + ' kWh'; $('batC').hidden = $('planC').hidden = !b.on; $('plan').checked = !!b.plan; $('batOn').checked = b.on; $('wander').checked = S.wander;
+  [$('bat').min, $('bat').max] = batMax(); $('bat').value = b.kwh; $('batN').value = C.kap(b.kwh); $('batC').classList.toggle('aus', !b.on); $('batH').textContent = b.on ? 'Nutzbare Kapazität aus dem Datenblatt.' : 'Der Speicher ist aus. Sobald du eine Größe einstellst, wird er mitgerechnet.'; $('planC').hidden = !b.on; $('plan').checked = !!b.plan; $('batOn').checked = b.on; $('wander').checked = S.wander;
   for (const e of $('goal').children) e.setAttribute('aria-pressed', e.dataset.k === S.goal); $('goalH').textContent = ZIEL[S.goal][1]; drawAkkuOut();
 }
 function drawAkkuOut() { const e = res[ck()]?.energy; if (e && $('akkuH')) $('akkuH').textContent = e.pv < 1 ? 'Noch kein Modul gesetzt.' : `${nf(e.own)} kWh nutzt du selbst, das sind ${nf(e.own / e.pv * 100)} % vom Solarstrom. Damit sind ${nf(e.autark * 100)} % vom Verbrauch gedeckt.`; drawAuto(); }
@@ -238,7 +277,7 @@ function drawCompass(h) {
 }
 function drawNow(l) { const s = scene.sunNow; $('nowKw').textContent = power(l.kw); $('nowSun').textContent = s.el > 0 ? `Sonne ${nf(s.el)}° hoch, ${compassName(s.az)}` : 'Sonne ist untergegangen'; $('nowSh').textContent = l.max > 0.05 ? `${nf(l.shade * 100)} % der Module im Schatten` : ' '; }
 function drawSide() {
-  const r = res[ck()], h = house(), cs = cfgs(), i = sel(); if (!r) return; drawn = ck(); document.querySelector('.side').classList.remove('busy');
+  const r = res[ck()], h = house(), cs = cfgs(), i = sel(); if (!r) return; drawn = ck(); document.querySelector('.side').classList.remove('busy'); if (r.stamp === stamp(S.id)) for (const k of ['sum', 'roofs']) $(k).classList.remove('busy');
   $('roofs').replaceChildren(...h.roofs.map((q, k) => { const s = r.roofs[k]; return el('li', { class: (k === i ? 'sel ' : '') + (cs[k].on ? '' : 'off') }, el('button', { class: 'pick', onclick: () => pickRoof(k), 'aria-current': k === i }, el('span', { class: 'dot', style: `background:${C.LIGHT.cat[k]}` }), el('span', { class: 'nm' }, q.name), el('span', { class: 'val' }, cs[k].on ? nf(s.kwh) + ' kWh' : 'aus'), el('small', {}, el('span', {}, `${nf(q.tilt)}° ${compassName(q.az)}`.replace(/^[01]° .*/, 'flach')), el('span', {}, `${cs[k].on ? mods(s.count) : s.cap ? 'Platz für ' + s.cap : 'kein Platz'}${s.cap ? `, ${nf(s.spec)} kWh/kWp` : ''}`))), el('label', { class: 'sw' }, el('input', { type: 'checkbox', checked: cs[k].on, 'aria-label': q.name + ' belegen', onchange: e => setOn(k, e.target.checked) }), el('i'))); }));
   drawEdit(); drawMod(); drawAkkuOut();
   const t = total(S.id), wp = Math.round(t.kwp * 1000), over = wp > BALKON.wp; $('artH').className = over ? 'hint err' : 'hint'; $('artH').textContent = over ? `${nf(wp)} Wp sind zu viel für ein Balkonkraftwerk. Erlaubt sind ${nf(BALKON.wp)} Wp, das sind ${mods(Math.floor(BALKON.wp / S.wp))} mit ${S.wp} Wp.` : `Der Wechselrichter gibt höchstens 800 W ab, die Module dürfen zusammen ${nf(BALKON.wp)} Wp haben. Alle eingeschalteten Flächen zählen zusammen.`;
@@ -258,7 +297,7 @@ function drawEdit() {
       flat(r) ? el('div', { class: 'line' }, el('span', {}, 'Doppelreihen (Ost-West-Bauweise)'), el('label', { class: 'sw' }, el('input', { type: 'checkbox', checked: c.ew, 'aria-label': 'Ost-West-Doppelreihen', onchange: e => setCfg(i, e.target.checked ? { ew: true, az: 90, tilt: 10 } : { ew: false, az: 180 }) }), el('i'))) : null,
       el('div', { class: 'line' }, el('span', {}, 'Format'), el('div', { class: 'seg small', role: 'group' }, ...[['auto', 'Auto'], ['hoch', 'Hoch'], ['quer', 'Quer']].map(([v, t]) => el('button', { 'aria-pressed': c.orient === v, onclick: () => setCfg(i, { orient: v }) }, t))))].filter(Boolean));
   }
-  const n = countOf(i), top = balkon() ? Math.min(s.cap, 8) : s.cap; $('cnt').max = Math.max(top, n); $('cnt').value = n; const sum = cfgs().reduce((a, q, k) => a + countOf(k), 0); $('cntO').textContent = (!s.cap ? 'kein Platz' : balkon() && c.on ? n : n === s.cap ? `${n}, voll belegt` : `${n} von ${s.cap}`) + (s.cap && sum !== n ? `, insgesamt ${sum}` : '');
+  const n = countOf(i), top = balkon() ? Math.min(s.cap, Math.max(8, Math.floor(BALKON.wp / S.wp))) : s.cap; $('cnt').max = Math.max(top, n); $('cnt').value = n; const sum = cfgs().reduce((a, q, k) => a + countOf(k), 0); $('cntO').textContent = (!s.cap ? 'kein Platz' : balkon() && c.on ? n : n === s.cap ? `${n}, voll belegt` : `${n} von ${s.cap}`) + (s.cap && sum !== n ? `, insgesamt ${sum}` : '');
   $('cntH').textContent = !s.cap ? 'Mit diesen Einstellungen passt hier kein Modul.' : !c.on ? `Fläche ist aus. Mit dem Schieber kommen Module dazu${balkon() ? '' : `, Platz ist für ${s.cap}`}.` : c.pick || c.off ? 'Von Hand gewählt, der Schieber sucht neu.' : flat(r) ? 'Klick auf ein Modul: drehen oder wegnehmen.' : n < s.cap ? 'Beste Plätze, per Klick in 3D änderbar.' : 'Zum Weglassen in 3D auf ein Modul klicken.';
   if ($('chips')) { const ms = c.on ? s.mods.filter(q => !q.off) : []; $('chipsC').hidden = !ms.length; $('chips').replaceChildren(...ms.map((m, k) => { const b = el('button', { class: (c.turn?.[m.id] ? 'own ' : '') + (m.eng ? 'eng' : ''), 'aria-pressed': msel?.i === i && msel.id === m.id, 'aria-label': `Modul ${k + 1}, ${compassName(m.az)}`, title: `${nf(m.az)}° ${compassName(m.az)}, ${nf(m.tilt)}°`, onclick: () => selectMod(i, m.id) }); b.innerHTML = `<svg viewBox="-8 -8 16 16" width="15" height="15"><path d="M0 -6L4.5 5L0 2.5L-4.5 5Z" fill="currentColor" transform="rotate(${m.az})"/></svg>${k + 1}`; return b; })); }
   $('tilt').value = c.tilt; $('tiltO').textContent = nf(c.tilt) + '°'; if ($('az')) { $('az').value = c.az; $('azO').textContent = c.ew ? `${nf(c.az)}° / ${nf((c.az + 180) % 360)}°` : `${nf(c.az)}° ${compassName(c.az)}`; } if ($('gap')) { $('gap').value = c.gap; $('gapO').textContent = nf(c.gap, 1) + ' × Höhe'; }
@@ -290,7 +329,7 @@ function drawEval() {
 const dayOf = (e, m) => Object.fromEntries(Object.entries(e.day).map(([k, a]) => [k, Array.from(a.slice(m * 24, m * 24 + 24))]));
 export const BIL = Q => [['direct', Q.direct || Q.sun, 'direkt genutzt'], ['charge', Q.akku, 'in den Speicher'], ['feed', Q.feed, 'eingespeist'], ['lost', Q.solid, 'nicht nutzbar']];
 function drawEnergy() {
-  const r = res[ck()]; if (!r) return; const e = r.energy, Q = theme(), u = r.use, D = dayOf(e, S.month), la = fresh(), kap = v => nf(v, v % 1 ? 1 : 0);
+  const r = res[ck()]; if (!r) return; const e = r.energy, Q = theme(), u = r.use, D = dayOf(e, S.month), la = fresh(), kap = C.kap;
   $('kpis2').replaceChildren(...[['Selbst genutzt', nf(e.own) + ' kWh', `${nf(e.pv ? e.own / e.pv * 100 : 0)} % vom Solarstrom`], ['Gedeckter Verbrauch', nf(e.autark * 100) + ' %', `von ${nf(e.load)} kWh im Jahr`], ['Eingespeist', nf(e.feed) + ' kWh', balkon() ? 'ohne Vergütung' : `für ${nf(S.feed, 1)} ct je kWh`], ['Aus dem Netz', nf(e.grid) + ' kWh', `zu ${nf(S.price, S.price % 1 ? 1 : 0)} ct je kWh`], ['Ersparnis', nf(e.money) + ' €', 'im Jahr, ohne Anschaffung']].map(([a, b, c]) => el('div', {}, el('span', {}, a), el('b', {}, b), el('small', {}, c))));
   const fl = C.flow(Q, plotW('flow'), 290, D, S.month); put('flow', fl).append(legend([[Q.direct || Q.sun, 'direkt vom Dach'], ...(u.cap ? [[Q.akku, 'aus dem Speicher']] : []), [Q.solid, 'aus dem Netz'], ...(fl.line ? [[Q.ink, 'Solarertrag', 1]] : [])]));
   const s = a => a.reduce((x, y) => x + y, 0), ver = s(D.direct) + s(D.bat) + s(D.grid); $('cap-flow').textContent = `Mittlerer Tag im ${MONTHS[S.month]}: ${nf((s(D.direct) + s(D.bat)) / ver * 100)} % vom Verbrauch kommen vom Dach${u.cap ? `, davon ${nf(s(D.bat), 1)} kWh über den Speicher` : ''}`;

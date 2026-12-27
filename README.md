@@ -10,6 +10,14 @@ Jedes Haus hat zwei getrennte Planungen. Bei der Dachanlage ist jede Fläche zun
 
 Beim Balkonkraftwerk begrenzt der Wechselrichter die Leistung in jeder Stunde auf 800 W. Über 2.000 Wp Modulleistung erscheint ein Hinweis. Module an Wand oder Geländer rechnet das Tool noch nicht.
 
+## Modulgröße und Speichergröße
+
+Länge, Breite und Leistung der Module lassen sich auf den Millimeter und auf 1 Wp genau eingeben, auch in cm oder m. Danach belegt das Tool alle Flächen neu. Die Angaben gelten für alle Häuser. Passen Leistung und Größe nicht zusammen, erscheint ein Hinweis.
+
+Die Speichergröße gilt je Haus und je Art der Anlage: 1 bis 40 kWh bei der Dachanlage, 0,5 bis 10 kWh beim Balkonkraftwerk, als genauer Wert oder mit dem Schieber.
+
+## Einzelne Module drehen
+
 Auf flachen Flächen lässt sich jedes Modul einzeln drehen und neigen: Modul in der 3D-Ansicht anklicken oder unter „Einzelne Module drehen“ auswählen.
 
 ## Verbrauch, Speicher und Optimierung

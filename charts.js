@@ -89,10 +89,11 @@ export function flow(T, w, h, d, month) {
 }
 
 // Selbst genutzter Solarstrom je Speichergröße
+export const kap = v => v.toLocaleString('de-DE', { maximumFractionDigits: 2 });   // Speichergröße so genau wie eingegeben
 export function sizes(T, w, h, list, cur) {
   const L = 52, R = 8, B = 42, top = 22, mx = Math.max(...list.map(q => q.own), 1), st = nice(mx), M = Math.ceil(mx / st) * st, y = v => top + (h - top - B) * (1 - v / M), bw = (w - L - R) / list.length, cw = Math.min(28, bw * 0.62), tips = [];
   let s = yAxis(T, L, w - R, y, M, st, 'kWh', 0);
-  list.forEach((q, i) => { const x = L + bw * i + (bw - cw) / 2, on = q.cap === cur; s += `<path d="${cap(x, y(q.own), cw, y(0) - y(q.own), 4)}" fill="${on ? T.akku : T.solid}"/>`; if (on || !i || i === list.length - 1) s += txt(x + cw / 2, y(q.own) - 6, nf(q.own), T.ink, 'middle', 'font-weight="600"'); s += txt(x + cw / 2, h - 24, nf(q.cap, q.cap % 1 ? 1 : 0), on ? T.ink : T.sec, 'middle', on ? 'font-weight="600"' : ''); tips.push({ title: q.cap ? `Speicher mit ${nf(q.cap, q.cap % 1 ? 1 : 0)} kWh` : 'ohne Speicher', rows: [[null, nf(q.own) + ' kWh', 'selbst genutzt'], [null, nf(q.autark * 100) + ' %', 'vom Verbrauch gedeckt'], [null, nf(q.money) + ' €', 'Ersparnis im Jahr']] }); s += `<rect data-i="${i}" tabindex="0" x="${L + bw * i}" y="${top}" width="${bw}" height="${h - top}" fill="transparent"/>`; });
+  list.forEach((q, i) => { const x = L + bw * i + (bw - cw) / 2, on = q.cap === cur; s += `<path d="${cap(x, y(q.own), cw, y(0) - y(q.own), 4)}" fill="${on ? T.akku : T.solid}"/>`; if (on || !i || i === list.length - 1) s += txt(x + cw / 2, y(q.own) - 6, nf(q.own), T.ink, 'middle', 'font-weight="600"'); s += txt(x + cw / 2, h - 24, kap(q.cap), on ? T.ink : T.sec, 'middle', on ? 'font-weight="600"' : ''); tips.push({ title: q.cap ? `Speicher mit ${kap(q.cap)} kWh` : 'ohne Speicher', rows: [[null, nf(q.own) + ' kWh', 'selbst genutzt'], [null, nf(q.autark * 100) + ' %', 'vom Verbrauch gedeckt'], [null, nf(q.money) + ' €', 'Ersparnis im Jahr']] }); s += `<rect data-i="${i}" tabindex="0" x="${L + bw * i}" y="${top}" width="${bw}" height="${h - top}" fill="transparent"/>`; });
   s += txt((L + w - R) / 2, h - 6, 'Speichergröße in kWh', T.sec);
   return { svg: wrap(w, h, s, 'Selbst genutzter Solarstrom je Speichergröße'), tips };
 }

@@ -16,7 +16,7 @@ function roof(h, i, cfg, opt) {
 function sim(h, cfgs, opt, use) {
   const all = h.roofs.map((r, i) => roof(h, i, cfgs[i], opt));
   const on = cfgs.map(c => c.on), pv = V.sumHours(W, all, on), load = V.makeLoad(W, use.kwh, use.muster), u = full(use, opt, all.reduce((s, q, i) => s + (on[i] ? q.kwp : 0), 0)), bal = V.balance(W, pv, load, u, true);
-  const { lostAt, ...rest } = bal, list = [...new Set([...(opt.ac ? [0, 1, 2, 3, 4, 5, 6] : [0, 3, 5, 7, 10, 13, 16, 20]), use.cap])].sort((a, b) => a - b);
+  const { lostAt, ...rest } = bal, near = opt.ac ? 0.3 : 0.8, list = [...(opt.ac ? [0, 1, 2, 3, 4, 5, 6, 8] : [0, 3, 5, 7, 10, 13, 16, 20, 30]).filter(c => !c || Math.abs(c - use.cap) >= near && (c <= (opt.ac ? 6 : 20) || c < use.cap)), ...(use.cap ? [use.cap] : [])].sort((a, b) => a - b);   // die gewählte Größe ersetzt eine fast gleiche
   h.energy = { ...rest, sizes: V.sizes(W, pv, load, u, list) };
   return opt.ac ? E.limitAc(W, all, on, opt.ac, lostAt) : all;
 }
